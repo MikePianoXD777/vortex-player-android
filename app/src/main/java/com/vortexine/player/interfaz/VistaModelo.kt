@@ -18,9 +18,17 @@ import com.vortexine.player.motor.Cancion
 import com.vortexine.player.motor.Descargas
 import com.vortexine.player.motor.Letras
 import com.vortexine.player.motor.Pista
+import com.vortexine.player.motor.Remoto
 import com.vortexine.player.motor.Playlist
 import com.vortexine.player.motor.YtMusic
 import com.vortexine.player.motor.Biblioteca
+import com.vortexine.player.motor.Recientes
+import com.vortexine.player.motor.Coleccion
+import com.vortexine.player.motor.Catalogo
+import com.vortexine.player.motor.Wrapped
+import com.vortexine.player.motor.Traducir
+import com.vortexine.player.reproductor.Aleatorio
+import com.vortexine.player.reproductor.ModoAleatorio
 import com.vortexine.player.motor.Resumen
 import com.vortexine.player.reproductor.Despertador
 import com.vortexine.player.reproductor.Fundido
@@ -65,6 +73,7 @@ data class Sonando(
     val posicion: Long = 0,
     val duracion: Long = 0,
     val aleatorio: Boolean = false,
+    val reco: Boolean = false,   // 4: una recomendada del aleatorio inteligente (✨)
     val repetir: Int = Player.REPEAT_MODE_OFF,
     val hayAnterior: Boolean = false,
     val haySiguiente: Boolean = false,
@@ -73,7 +82,10 @@ data class Sonando(
 data class Bajando(val cancion: Cancion, val progreso: Float, val error: String = "")
 
 /** 1.3: una canción de la cola «A continuación»: su lugar en la cola del reproductor y qué es. */
-data class EnCola(val indice: Int, val pista: Pista, val radio: Boolean = false)   // 1.4: radio = de la radio sin fin
+data class EnCola(val indice: Int, val pista: Pista, val radio: Boolean = false, val reco: Boolean = false)   // 1.4: radio = de la radio sin fin
+
+/** De dónde se toca (para «Recientes» y para saber si cabe el aleatorio inteligente): playlist, artista, álbum, mezcla… */
+data class Contexto(val tipo: String, val id: String, val nombre: String, val portada: String = "")
 
 /** 1.3: cuántas canciones ya tienen su letra guardada (para verlas sin internet). */
 data class LetrasGuardadas(val con: Int = 0, val total: Int = 0, val trabajando: Boolean = false)
@@ -133,6 +145,24 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
     val despertador = MutableStateFlow(Despertador.leer(app))
     private val novedadesPrefs = app.getSharedPreferences("novedades", android.content.Context.MODE_PRIVATE)
 
+    // «A lo bestia»: recientes, biblioteca tipo Spotify, páginas de artista/álbum, Tu 2026, letras traducidas y control remoto
+    val recientes = MutableStateFlow(Recientes.leer(app))
+    val coleccion = MutableStateFlow<List<Coleccion.Elemento>>(emptyList())
+    val masEscuchadas = MutableStateFlow<List<Pista>>(emptyList())
+    val artistasTop = MutableStateFlow<List<String>>(emptyList())
+    val modoAleatorio = Aleatorio.modo
+    val contexto = MutableStateFlow<Contexto?>(null)
+    val catalogo = Catalogo(File(app.filesDir, "catalogo"))
+    private val idsArtistas = app.getSharedPreferences("artistas_ids", android.content.Context.MODE_PRIVATE)
+    val remoto = vapp.remoto
+    /** Con la PC conectada, ¿el reproductor muestra y controla la PC? (al traer la música al cel, vuelve a mostrar el cel) */
+    val controlandoPc = MutableStateFlow(false)
+    val traduccion = MutableStateFlow<Traducir.Traduccion?>(null)
+    val modoLetra = MutableStateFlow(Traducir.modo(app))
+    val wrapped = MutableStateFlow<Wrapped.Resultado?>(null)
+    val wrappedAbierto = MutableStateFlow(false)
+    private var wrappedDePrueba = false
+
     private var control: MediaController? = null
 
     // 1.1: la cuenta de Google, la sincronización y las actualizaciones
@@ -149,6 +179,12 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
             Sincro.estado.map { it.vuelta }.distinctUntilChanged().drop(1).collect { recargar() }
         }
         novedades.value = leerNovedades()
+        viewModelScope.launch {   // al conectar con la PC, el reproductor pasa a controlarla; al caerse, vuelve el del cel
+            remoto.conectadoA.map { it?.id }.distinctUntilChanged().collect { controlandoPc.value = it != null }
+        }
+        viewModelScope.launch {   // «Escuchar en la PC»: cuando la PC ya suena, este cel se pausa
+            remoto.estado.collect { e -> if (pasando && e?.sonando == true) { pasando = false; control?.pause() } }
+        }
         viewModelScope.launch {
             var vueltas = 0
             while (isActive) {
@@ -173,6 +209,8 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
         playlists.value = l
         bajadas.value = b
         cargando.value = false
+        armarColeccion(p, l)
+        calcularWrapped()
         actualizarSonando()
         restaurar()
         actualizarCola()
@@ -218,7 +256,8 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
             portada = p?.portada ?: md?.artworkUri?.toString().orEmpty(),
             etiqueta = if (Radio.idDe(uri) != null) "Radio" else p?.etiqueta.orEmpty(), nivel = p?.nivel.orEmpty(),
             tocando = c.isPlaying, posicion = c.currentPosition, duracion = c.duration.coerceAtLeast(0),
-            aleatorio = c.shuffleModeEnabled, repetir = c.repeatMode,
+            aleatorio = c.shuffleModeEnabled, reco = (Jugador.actual?.currentMediaItem ?: item)?.takeIf { it.mediaId == uri }?.let(Aleatorio::esReco) == true,
+            repetir = c.repeatMode,
             hayAnterior = c.hasPreviousMediaItem() || c.currentPosition > 3000, haySiguiente = c.hasNextMediaItem(),
         )
         if (Despertador.sono) { Despertador.sono = false; origen.value = "Despertador" }
@@ -241,7 +280,9 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
             .putString("cola", JSONArray((0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }).toString())
             .putInt("indice", c.currentMediaItemIndex).putLong("posicion", c.currentPosition)
             .putBoolean("aleatorio", c.shuffleModeEnabled).putInt("repetir", c.repeatMode)
-            .putString("origen", origen.value).apply()
+            .putString("origen", origen.value)
+            .putString("contexto", contexto.value?.let { JSONObject().put("tipo", it.tipo).put("id", it.id).put("nombre", it.nombre).put("portada", it.portada).toString() })
+            .apply()
     }
 
     /** Al abrir la app (si el reproductor no seguía vivo): la última canción, en pausa, donde ibas. */
@@ -258,7 +299,11 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
         val actual = guardadas.getOrNull(sesion.getInt("indice", 0))
         val i = lista.indexOfFirst { it.uri == actual }.coerceAtLeast(0)
         c.setMediaItems(lista.map(::item), i, if (lista[i].uri == actual) sesion.getLong("posicion", 0) else 0)
-        c.shuffleModeEnabled = sesion.getBoolean("aleatorio", false)
+        contexto.value = sesion.getString("contexto", null)?.let { t ->
+            runCatching { JSONObject(t).let { Contexto(it.getString("tipo"), it.getString("id"), it.optString("nombre"), it.optString("portada")) } }.getOrNull()
+        }
+        // 4: la sesión vieja guardó un booleano; el modo de 3 estados lo entiende (true = aleatorio normal)
+        Aleatorio.aplicar(getApplication(), Aleatorio.leer(getApplication(), sesion.getBoolean("aleatorio", false)), c)
         c.repeatMode = sesion.getInt("repetir", Player.REPEAT_MODE_OFF)
         origen.value = sesion.getString("origen", "").orEmpty()
         c.prepare()
@@ -270,7 +315,9 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
 
     private fun cambioDeCancion(s: Sonando) {
         trabajoLetra?.cancel()
+        trabajoTraduccion?.cancel()
         letra.value = null
+        traduccion.value = null
         buscandoLetra.value = false
         viewModelScope.launch { delay(1500); cargarResumen() }   // la que acaba de terminar ya cuenta
         if (s.uri.isEmpty()) return
@@ -283,6 +330,7 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { Letras.de(File(getApplication<Application>().filesDir, "letras"), s.titulo, s.artista, segundos, p?.videoId.orEmpty()) }
             }.getOrNull()
             buscandoLetra.value = false
+            letra.value?.let { pedirTraduccion(it, s.titulo, s.artista, segundos) }
         }
     }
 
@@ -326,11 +374,11 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
     private fun item(p: Pista) = Radio.itemPista(p)
 
     /** Toca `lista` empezando en `desde` (la cola es la lista entera, como en la PC). */
-    fun tocar(lista: List<Pista>, desde: Int, aleatorio: Boolean = false, de: String = "Tu música") {
-        tocarItems(lista.map(::item), desde.coerceIn(0, (lista.size - 1).coerceAtLeast(0)), aleatorio, de)
+    fun tocar(lista: List<Pista>, desde: Int, aleatorio: Boolean = false, de: String = "Tu música", contexto: Contexto? = null) {
+        tocarItems(lista.map(::item), desde.coerceIn(0, (lista.size - 1).coerceAtLeast(0)), aleatorio, de, 0, contexto)
     }
 
-    private fun tocarItems(items: List<MediaItem>, desde: Int, aleatorio: Boolean, de: String, ms: Long = 0) {
+    private fun tocarItems(items: List<MediaItem>, desde: Int, aleatorio: Boolean, de: String, ms: Long = 0, ctx: Contexto? = null) {
         pararAvance()
         val c = control ?: return
         if (items.isEmpty()) return
@@ -338,17 +386,40 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
         origen.value = de
         restaurada = true
         despues = 0
+        contexto.value = ctx
         c.setMediaItems(items, desde, ms)
-        c.shuffleModeEnabled = aleatorio
+        // 4: el inteligente se queda solo al tocar desde una playlist, artista, álbum o «Tus me gusta»; `tocarItems(.., false)`
+        // apagaría el aleatorio del reproductor y el servicio lo daría por apagado, así que se vuelve a aplicar después
+        val modo = when {
+            Aleatorio.modo.value == ModoAleatorio.INTELIGENTE && ctx != null && Aleatorio.permitidoEn(ctx.tipo) -> ModoAleatorio.INTELIGENTE
+            aleatorio -> ModoAleatorio.SI
+            else -> ModoAleatorio.NO
+        }
+        Aleatorio.aplicar(getApplication(), modo, c)
         c.prepare()
         c.play()
+        ctx?.let { recientes.value = Recientes.anotar(getApplication(), it.tipo, it.id, it.nombre, it.portada); armarColeccion() }
     }
 
     fun pausarOSeguir() { control?.let { if (it.isPlaying) it.pause() else { pararAvance(); it.play() } } }
     fun siguiente() = control?.seekToNext()
     fun anterior() = control?.seekToPrevious()
     fun ir(ms: Long) { control?.seekTo(ms); sonando.update { it.copy(posicion = ms) } }
-    fun alternarAleatorio() { control?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
+    /** 4: apagado → aleatorio → inteligente → apagado (el inteligente solo cabe en playlist, artista, álbum y «Tus me gusta»). */
+    fun alternarAleatorio() {
+        val c = control ?: return
+        var nuevo = Aleatorio.modo.value.siguiente()
+        if (nuevo == ModoAleatorio.INTELIGENTE && !Aleatorio.permitidoEn(contexto.value?.tipo.orEmpty())) {
+            nuevo = ModoAleatorio.NO
+            aviso.value = "El aleatorio inteligente va al tocar una playlist, un artista o un álbum."
+        }
+        Aleatorio.aplicar(getApplication(), nuevo, c)
+        aviso.value = when (nuevo) {
+            ModoAleatorio.SI -> "Aleatorio"
+            ModoAleatorio.INTELIGENTE -> "Aleatorio inteligente: cada 3 canciones tuyas, una nueva ✨"
+            else -> aviso.value
+        }
+    }
     fun alternarRepetir() {
         control?.let {
             it.repeatMode = when (it.repeatMode) {
@@ -388,7 +459,7 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
             val md = m.mediaMetadata
             if (Radio.idDe(m.mediaId) != null) lista += EnCola(i, Pista(m.mediaId, md.title?.toString().orEmpty(),
                 md.artist?.toString().orEmpty(), md.albumTitle?.toString().orEmpty(), md.durationMs ?: 0, 0,
-                md.artworkUri?.toString().orEmpty(), Radio.idDe(m.mediaId).orEmpty()), radio = true)
+                md.artworkUri?.toString().orEmpty(), Radio.idDe(m.mediaId).orEmpty()), radio = true, reco = Aleatorio.esReco(m))
             else porUri[m.mediaId]?.let { lista += EnCola(i, it) }
             i = t.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, j.shuffleModeEnabled)
         }
@@ -475,7 +546,7 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
 
     /** Suena esa canción y luego, sin fin, parecidas a ella (aunque la radio sin fin esté apagada). */
     fun iniciarRadio(p: Pista) {
-        tocar(listOf(p), 0, de = "Radio de ${p.titulo}")
+        tocar(listOf(p), 0, de = "Radio de ${p.titulo}", contexto = Contexto("radio", p.videoId.ifEmpty { p.uri }, "Radio de ${p.titulo}", p.portada))
         aviso.value = "Radio de «${p.titulo}»: siguen parecidas"
     }
 
@@ -532,7 +603,8 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun tocarMezcla() = tocarItems(Mezcla.items(mezcla.value, pistas.value), 0, false, "Tu mezcla del día")
+    fun tocarMezcla() = tocarItems(Mezcla.items(mezcla.value, pistas.value), 0, false, "Tu mezcla del día", 0,
+        Contexto("mezcla", "dia", "Tu mezcla del día", Mezcla.portadas(mezcla.value, pistas.value).firstOrNull().orEmpty()))
 
     // --- 1.5: seguir en el otro aparato ----------------------------------------------------------------
 
@@ -635,7 +707,7 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
     /** Suena entero sin bajarlo (como la radio). */
     fun tocarLanzamiento(l: YtMusic.Lanzamiento) = viewModelScope.launch {
         val canciones = runCatching { withContext(Dispatchers.IO) { YtMusic.cancionesDe(l) } }.getOrElse { aviso.value = mensaje(it); return@launch }
-        tocarItems(canciones.map(Radio::item), 0, false, l.titulo)
+        tocarItems(canciones.map(Radio::item), 0, false, l.titulo, 0, Contexto("album", l.id, l.titulo, l.portada))
     }
 
     fun bajarLanzamiento(l: YtMusic.Lanzamiento) = viewModelScope.launch {
@@ -853,7 +925,11 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
     }
 
     fun renombrar(id: Long, nombre: String) { if (nombre.isNotBlank()) { bib.renombrarPlaylist(id, nombre); recargar(); cambio() } }
-    fun borrarPlaylist(id: Long) { bib.borrarPlaylist(id); recargar(); cambio() }
+    fun borrarPlaylist(id: Long) {
+        bib.borrarPlaylist(id)
+        Recientes.quitar(getApplication<Application>(), "playlist", id.toString()); Recientes.quitar(getApplication<Application>(), "megusta", id.toString())
+        recargar(); cambio()
+    }
     fun agregarA(id: Long, p: Pista) { bib.agregarA(id, p.uri); recargar(); cambio(); aviso.value = "Agregada." }
     fun quitarDe(id: Long, p: Pista) { bib.quitarDe(id, p.uri); recargar(); cambio() }
 
@@ -929,6 +1005,212 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+
+    // =====================================================================================================
+    // «A lo bestia»: Recientes, Inicio, Biblioteca, páginas de artista y álbum, Tu 2026, letras y control remoto
+    // =====================================================================================================
+
+    /** Lo que alimenta Biblioteca e Inicio: playlists, artistas, álbumes y bajadas con sus escuchas y fechas, y lo más escuchado. */
+    fun armarColeccion(p: List<Pista> = pistas.value, l: List<Playlist> = playlists.value) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val (col, mas, artistas) = withContext(Dispatchers.IO) {
+                val escuchas = bib.escuchasPorUri()
+                val hace60 = System.currentTimeMillis() - 60 * 86_400_000L
+                val porUri = p.associateBy { it.uri }
+                Triple(
+                    Coleccion.armar(p, l, escuchas, bib.fechasPlaylists(), bib.contenidoPlaylists(), Recientes.leer(ctx)),
+                    bib.masEscuchadas(hace60, 12).mapNotNull { porUri[it] },
+                    bib.artistasMasEscuchados(hace60, 12, p).map { Coleccion.artistaPrincipal(it) }.filter { it.isNotEmpty() }.distinct(),
+                )
+            }
+            coleccion.value = col
+            masEscuchadas.value = mas
+            artistasTop.value = artistas
+            recientes.value = Recientes.leer(ctx)
+        }
+    }
+
+    /** Un lanzamiento o canción tuya o de YouTube Music, lista para la cola: tu archivo si lo tienes, si no por streaming. */
+    private fun itemDe(c: Cancion): MediaItem {
+        val mia = pistas.value.firstOrNull { it.videoId == c.id }
+        return if (mia != null) item(mia) else Radio.item(c)
+    }
+
+    /** Toca canciones de YouTube Music (la página de un artista o álbum): las que ya bajaste, tu archivo; las demás, sin bajar. */
+    fun tocarCanciones(lista: List<Cancion>, desde: Int, de: String, aleatorio: Boolean = false, ctx: Contexto? = null) {
+        if (lista.isEmpty()) return
+        tocarItems(lista.map(::itemDe), desde.coerceIn(0, lista.size - 1), aleatorio, de, 0, ctx)
+    }
+
+    /** «Iniciar radio» de una canción de YouTube Music. */
+    fun iniciarRadio(c: Cancion) {
+        tocarItems(listOf(itemDe(c)), 0, false, "Radio de ${c.titulo}", 0, Contexto("radio", c.id, "Radio de ${c.titulo}", c.portada))
+        Radio.forzada = true
+        aviso.value = "Radio de «${c.titulo}»: siguen parecidas"
+    }
+
+    /** Un contexto de «Recientes» que se toca directo (la mezcla, una radio o una canción); null si hay que abrir una página. */
+    fun tocarReciente(r: Recientes.Reciente): Boolean {
+        when (r.tipo) {
+            "mezcla" -> tocarMezcla()
+            "radio" -> {
+                val mia = pistas.value.firstOrNull { it.videoId == r.id || it.uri == r.id }
+                if (mia != null) iniciarRadio(mia)
+                else iniciarRadio(Cancion(r.id, r.nombre.removePrefix("Radio de "), "", "", 0, r.portada))
+            }
+            "cancion" -> pistas.value.firstOrNull { it.uri == r.id }?.let { tocar(listOf(it), 0, contexto = Contexto("cancion", it.uri, it.titulo, it.portada)) }
+            else -> return false
+        }
+        return true
+    }
+
+    // --- páginas de artista y de álbum (§3) ---
+
+    /** El id de canal de YouTube Music de un artista (lo recuerda; sin internet, "" si nunca lo había buscado). Bloquea: usar en IO. */
+    private fun canalDe(nombre: String, dado: String): String {
+        if (dado.isNotEmpty()) return dado
+        val clave = Coleccion.normal(nombre)
+        idsArtistas.getString(clave, null)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val id = YtMusic.artistaId(nombre)
+        if (id.isNotEmpty()) idsArtistas.edit().putString(clave, id).apply()
+        return id
+    }
+
+    /** Lo de YouTube Music de un artista (caché de 1 día; lo viejo si no hay internet). Lanza IOException si no hay nada. */
+    suspend fun paginaArtista(nombre: String, id: String = ""): YtMusic.PaginaArtista = withContext(Dispatchers.IO) {
+        val canal = canalDe(nombre, id)
+        if (canal.isEmpty()) throw IOException("Sin conexión a internet.")
+        catalogo.artista(canal, nombre)
+    }
+
+    suspend fun paginaAlbum(id: String): YtMusic.PaginaAlbum = withContext(Dispatchers.IO) { catalogo.album(id) }
+
+    fun pistasDeArtista(nombre: String): List<Pista> {
+        val k = Coleccion.normal(nombre)
+        return pistas.value.filter { Coleccion.normal(Coleccion.artistaPrincipal(it.artista)) == k }
+    }
+
+    fun pistasDeAlbum(clave: String): List<Pista> =
+        pistas.value.filter { Coleccion.normal(it.album) + "|" + Coleccion.normal(Coleccion.artistaPrincipal(it.artista)) == clave }
+
+    // --- 4: la recomendada del aleatorio inteligente: «+» la baja y la agrega a la playlist del contexto (o a la biblioteca) ---
+
+    fun agregarReco(id: String, titulo: String, artista: String, portada: String, duracionMs: Long) {
+        val c = Cancion(id, titulo, artista, "", (duracionMs / 1000).toInt(), portada)
+        val ctx = contexto.value
+        val lista = if (ctx?.tipo == "playlist") ctx.id.toLongOrNull() else null
+        bajar(c, lista)
+        aviso.value = if (lista != null) "Bajando «$titulo» y agregándola a «${ctx?.nombre}»" else "Bajando «$titulo» a tu biblioteca"
+    }
+
+    // --- 5: letras traducidas y pronunciación ---
+
+    fun ponerModoLetra(m: Traducir.Modo) { Traducir.ponerModo(getApplication(), m); modoLetra.value = m }
+
+    private fun pedirTraduccion(l: Letras.Letra, titulo: String, artista: String, segundos: Int) {
+        val lineas = l.lineas.map { it.texto }
+        if (lineas.none { it.isNotBlank() }) return
+        val archivo = Letras.archivoTraduccion(File(getApplication<Application>().filesDir, "letras"), titulo, artista, segundos)
+        trabajoTraduccion?.cancel()
+        trabajoTraduccion = viewModelScope.launch {
+            traduccion.value = withContext(Dispatchers.IO) { Traducir.guardada(archivo, lineas) }
+            if (traduccion.value == null) traduccion.value = runCatching { withContext(Dispatchers.IO) { Traducir.de(archivo, lineas) } }.getOrNull()
+        }
+    }
+    private var trabajoTraduccion: Job? = null
+
+    // --- 6: Tu 2026 ---
+
+    /** Los números del año que toca (dic–ene); null si no toca o hay menos de 60 minutos. En modo de prueba, con datos de ejemplo. */
+    fun calcularWrapped() {
+        viewModelScope.launch {
+            val ahora = System.currentTimeMillis()
+            val anio = Wrapped.anioQueToca(ahora)
+            if (wrappedDePrueba) {
+                val real = anio?.let { a -> withContext(Dispatchers.IO) { Wrapped.rangoDelAnio(a).let { (d, h) -> Wrapped.wrapped(bib.escuchasDe(d, h), a) } } }
+                wrapped.value = real?.takeIf { it.suficiente } ?: wrappedDeEjemplo(anio ?: 2026).takeIf { it.minutos > 0 }
+                return@launch
+            }
+            if (anio == null) { wrapped.value = null; return@launch }
+            val r = withContext(Dispatchers.IO) { Wrapped.rangoDelAnio(anio).let { (d, h) -> Wrapped.wrapped(bib.escuchasDe(d, h), anio) } }
+            wrapped.value = r.takeIf { Wrapped.sale(it, ahora) }
+        }
+    }
+
+    /** Modo de prueba (solo en la versión de depuración): fuerza «Tu 2026» con datos de ejemplo hechos con tu biblioteca. */
+    fun modoPruebaWrapped(abrir: Boolean) {
+        wrappedDePrueba = true
+        calcularWrapped()
+        if (abrir) wrappedAbierto.value = true
+    }
+
+    private fun wrappedDeEjemplo(anio: Int): Wrapped.Resultado {
+        val base = pistas.value.ifEmpty { return Wrapped.Resultado(anio, 0, 0, 0, emptyList(), emptyList(), 1, 0, 0, false) }
+        val canciones = base.take(5).mapIndexed { i, p ->
+            Wrapped.Cancion(p.titulo, Coleccion.artistaPrincipal(p.artista), p.uri, p.portada, 212 - i * 37, 640 - i * 110)
+        }
+        val artistas = base.map { Coleccion.artistaPrincipal(it.artista) to it.portada }.filter { it.first.isNotEmpty() }.distinctBy { it.first }.take(5)
+            .mapIndexed { i, (a, f) -> Wrapped.Artista(a, f, 1480 - i * 260) }
+        return Wrapped.Resultado(anio, 8420, 211, 2390, canciones, artistas, 7, 1260, 22, true)
+    }
+
+    /** «Tocar tu top 2026»: crea o actualiza la playlist «Tu top 2026» (hasta 50) y la toca. */
+    fun tocarTop() {
+        val r = wrapped.value ?: return
+        viewModelScope.launch {
+            val nombre = "Tu top ${r.anio}"
+            val uris = withContext(Dispatchers.IO) {
+                val reales = Wrapped.rangoDelAnio(r.anio).let { (d, h) -> Wrapped.rutasDelTop(bib.escuchasDe(d, h), r.anio) }
+                (reales.ifEmpty { r.topCanciones.map { it.ruta }.filter { it.isNotEmpty() } }).distinct()
+            }
+            val todas = pistas.value.associateBy { it.uri }
+            val lista = uris.mapNotNull { todas[it] }
+            if (lista.isEmpty()) { aviso.value = "Todavía no hay canciones tuyas para armar tu top."; return@launch }
+            withContext(Dispatchers.IO) {
+                val id = playlists.value.firstOrNull { it.nombre == nombre }?.id ?: bib.nuevaPlaylist(nombre)
+                bib.urisDe(id).forEach { bib.quitarDe(id, it) }
+                lista.forEach { bib.agregarA(id, it.uri) }
+            }
+            recargar().join()
+            val id = playlists.value.firstOrNull { it.nombre == nombre }?.id
+            tocar(lista, 0, de = nombre, contexto = id?.let { Contexto("playlist", it.toString(), nombre, lista.first().portada) })
+            cambio()
+            wrappedAbierto.value = false
+        }
+    }
+
+    // --- 8: control remoto ---
+
+    @Volatile private var pasando = false
+
+    /** «Escuchar en la PC»: le manda la cola de aquí (con su canción y segundo); este cel se pausa cuando la PC ya suena. */
+    fun pasarALaPc(): Boolean {
+        val c = control ?: return false
+        if (c.mediaItemCount == 0) { aviso.value = "No hay nada sonando para pasar."; return false }
+        val (cola, i, seg) = Remoto.colaDe(c)
+        if (cola.isEmpty()) { aviso.value = "Esta música no se puede pasar a la PC: no es de YouTube Music."; return false }
+        val ok = remoto.pasar(cola, i, seg, origen.value.ifEmpty { "Tu música" })
+        if (ok) { pasando = true; controlandoPc.value = true; aviso.value = "Pasando la música a la PC…" }
+        else aviso.value = "No hay conexión con la PC."
+        return ok
+    }
+
+    /** «Escuchar en este cel»: trae la cola y el segundo de la PC (la PC se pausa sola). */
+    fun traerDeLaPc() {
+        viewModelScope.launch {
+            val t = remoto.traerYEsperar()
+            if (t == null) { aviso.value = "La PC no respondió."; return@launch }
+            val (items, i) = Remoto.itemsDeTraido(t, pistas.value)
+            if (items.isEmpty()) { aviso.value = "No hay nada sonando en la PC."; return@launch }
+            tocarItems(items, i, false, t.de.ifEmpty { "la PC" }, (t.posicion * 1000).toLong())
+            controlandoPc.value = false
+            aviso.value = "Ahora suena en este cel"
+        }
+    }
+
+    fun cerrarRemoto() = remoto.cerrar()
 
     private fun mensaje(e: Throwable): String = when (e) {
         is IOException -> if (e.message.isNullOrBlank() || e is java.net.UnknownHostException) "Sin conexión a internet." else e.message!!

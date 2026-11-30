@@ -198,7 +198,7 @@ private fun TuResumen(vm: VistaModelo) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PantallaAjustes(vm: VistaModelo, volver: () -> Unit = {}) {
+fun PantallaAjustes(vm: VistaModelo, volver: () -> Unit = {}, abrirConectar: () -> Unit = {}) {
     val ctx = LocalContext.current
     val cuenta by vm.cuenta.collectAsStateWithLifecycle()
     val s by vm.sincro.collectAsStateWithLifecycle()
@@ -226,6 +226,19 @@ fun PantallaAjustes(vm: VistaModelo, volver: () -> Unit = {}) {
                 }
                 Switch(fondoPortada, vm::ponerFondoPortada, colors = SwitchDefaults.colors(checkedTrackColor = C.morado))
             }
+        }
+
+        // 6: «Tu 2026» (de diciembre a enero) y 8: conectar con la PC
+        val anio by vm.wrapped.collectAsStateWithLifecycle()
+        anio?.let { r ->
+            Seccion("Tu ${r.anio}", Icons.Rounded.AutoAwesome) {
+                Text("Tu año en Vortex Player ya está listo: ${minutos(r.minutos)} de música, tus canciones y artistas favoritos.", color = C.suave, fontSize = 13.sp)
+                Button({ vm.wrappedAbierto.value = true }, Modifier.padding(top = 8.dp), colors = ButtonDefaults.buttonColors(containerColor = C.morado, contentColor = C.blanco)) { Text("Ver Tu ${r.anio}") }
+            }
+        }
+        Seccion("Conectar con tu PC", Icons.Rounded.Devices) {
+            Text("Controla Vortex Player de tu PC desde aquí, o pasa la música de un lado a otro. Todo por tu wifi.", color = C.suave, fontSize = 13.sp)
+            Button(abrirConectar, Modifier.padding(top = 8.dp), colors = ButtonDefaults.buttonColors(containerColor = C.morado, contentColor = C.blanco)) { Text("Conectar") }
         }
 
         TuResumen(vm)

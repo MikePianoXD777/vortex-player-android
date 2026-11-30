@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,7 +69,11 @@ fun TarjetaCristal(titulo: String, sub: String, ancho: Dp = 156.dp, alTocar: () 
     }
 }
 
-private class Reciente(val nombre: String, val portadas: List<String>, val meGusta: Boolean, val playlist: Long?)
+/** Una celda de la cuadrícula de recientes: lo que tocaste (o, si hay pocos, tus playlists). */
+private class Celda(val tipo: String, val id: String, val nombre: String, val portadas: List<String>, val redonda: Boolean = false,
+                    val reciente: com.vortexine.player.motor.Recientes.Reciente? = null)
+
+private fun esDePlaylists(t: String) = t == "playlist" || t == "megusta"
 
 @Composable
 fun PantallaInicio(vm: VistaModelo, abrirPlaylist: (Long) -> Unit, abrirAjustes: () -> Unit, verResumen: () -> Unit) {
@@ -80,25 +85,50 @@ fun PantallaInicio(vm: VistaModelo, abrirPlaylist: (Long) -> Unit, abrirAjustes:
     val paraTi by vm.paraTi.collectAsStateWithLifecycle()
     val bajadas by vm.bajadas.collectAsStateWithLifecycle()
     val cuenta by vm.cuenta.collectAsStateWithLifecycle()
+    val recientes by vm.recientes.collectAsStateWithLifecycle()
+    val artistasTop by vm.artistasTop.collectAsStateWithLifecycle()
+    val masEscuchadas by vm.masEscuchadas.collectAsStateWithLifecycle()
+    val wrapped by vm.wrapped.collectAsStateWithLifecycle()
+    val abrirArtista = LocalAbrirArtista.current
+    val abrirAlbum = LocalAbrirAlbum.current
     var filtro by rememberSaveable { mutableStateOf("Todo") }
     LaunchedEffect(Unit) { vm.recomendarParaTi() }
 
     val saludo = remember { saludoDeLaHora() }
     val portadasMezcla = remember(mezcla, pistas) { Mezcla.portadas(mezcla, pistas) }
     val cuantasMezcla = remember(mezcla, pistas) { Mezcla.items(mezcla, pistas).size }
-    val artistas = remember(pistas) { agruparArtistas(pistas).take(12) }
-
-    val recientes = remember(playlists, portadas, portadasMezcla, cuantasMezcla, filtro) {
-        buildList {
-            playlists.firstOrNull { it.meGusta }?.let { add(Reciente(it.nombre, portadas[it.id].orEmpty(), true, it.id)) }
-            if (cuantasMezcla > 0 && filtro != "Playlists") add(Reciente("Tu mezcla del día", portadasMezcla, false, null))
-            playlists.filter { !it.meGusta }.forEach { add(Reciente(it.nombre, portadas[it.id].orEmpty(), false, it.id)) }
-        }.take(6)
+    val artistas = remember(pistas, artistasTop) {
+        val grupos = agruparArtistas(pistas)
+        val porNombre = grupos.associateBy { it.nombre.lowercase() }
+        (artistasTop.mapNotNull { porNombre[it.lowercase()] } + grupos).distinctBy { it.nombre }.take(12)
     }
-    val verRecientes = filtro != "Artistas"
+
+    // §2.1: lo último que tocaste; si hay pocos, se completa con tus playlists (y la mezcla del día)
+    val celdas = remember(recientes, playlists, portadas, portadasMezcla, cuantasMezcla, filtro) {
+        val salida = mutableListOf<Celda>()
+        fun agregar(c: Celda) { if (salida.none { (esDePlaylists(it.tipo) && esDePlaylists(c.tipo) || it.tipo == c.tipo) && it.id == c.id }) salida += c }
+        for (r in recientes) when (r.tipo) {
+            "playlist", "megusta" -> playlists.firstOrNull { it.id.toString() == r.id }?.let { agregar(Celda(if (it.meGusta) "megusta" else "playlist", r.id, it.nombre, portadas[it.id].orEmpty(), reciente = r)) }
+            "mezcla" -> if (cuantasMezcla > 0) agregar(Celda("mezcla", r.id, "Tu mezcla del día", portadasMezcla, reciente = r))
+            "artista" -> agregar(Celda("artista", r.id, r.nombre, listOf(r.portada).filter { it.isNotEmpty() }, redonda = true, reciente = r))
+            else -> agregar(Celda(r.tipo, r.id, r.nombre, listOf(r.portada).filter { it.isNotEmpty() }, reciente = r))
+        }
+        playlists.firstOrNull { it.meGusta }?.let { agregar(Celda("megusta", it.id.toString(), it.nombre, portadas[it.id].orEmpty())) }
+        if (cuantasMezcla > 0) agregar(Celda("mezcla", "dia", "Tu mezcla del día", portadasMezcla))
+        playlists.filter { !it.meGusta }.forEach { agregar(Celda("playlist", it.id.toString(), it.nombre, portadas[it.id].orEmpty())) }
+        salida.filter {
+            when (filtro) {
+                "Música" -> !esDePlaylists(it.tipo) && it.tipo != "artista"
+                "Playlists" -> esDePlaylists(it.tipo)
+                "Artistas" -> it.tipo == "artista"
+                else -> true
+            }
+        }.take(8)
+    }
     val verHecho = filtro == "Todo" || filtro == "Música"
     val verArtistas = filtro == "Todo" || filtro == "Artistas"
-    val verNuevo = filtro != "Playlists"
+    val verNuevo = filtro == "Todo" || filtro == "Música"
+    val verMas = filtro == "Todo" || filtro == "Música"
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         // Arriba: el avatar morado, los chips y el engrane de Ajustes
@@ -117,22 +147,30 @@ fun PantallaInicio(vm: VistaModelo, abrirPlaylist: (Long) -> Unit, abrirAjustes:
         Column(Modifier.entrada(1)) {
             AvisoNube(vm)
             AvisoResumen(vm, verResumen)
+            if (filtro == "Todo") wrapped?.let { TarjetaAnio(it, pistas) { vm.wrappedAbierto.value = true } }
         }
 
-        if (verRecientes && recientes.isNotEmpty()) {
+        if (celdas.isNotEmpty()) {
             Column(Modifier.entrada(1).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                recientes.chunked(2).forEach { fila ->
+                celdas.chunked(2).forEach { fila ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        fila.forEach { r ->
+                        fila.forEach { c ->
                             Box(Modifier.weight(1f)) {
-                                RecienteCelda(r) { r.playlist?.let(abrirPlaylist) ?: vm.tocarMezcla() }
+                                RecienteCelda(c) {
+                                    when (c.tipo) {
+                                        "playlist", "megusta" -> c.id.toLongOrNull()?.let(abrirPlaylist)
+                                        "artista" -> abrirArtista(c.nombre)
+                                        "album" -> abrirAlbum(c.id, c.nombre)
+                                        else -> c.reciente?.let(vm::tocarReciente) ?: vm.tocarMezcla()
+                                    }
+                                }
                             }
                         }
                         if (fila.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
-        } else if (verRecientes && pistas.isEmpty() && playlists.isEmpty()) {
+        } else if (filtro == "Todo" && pistas.isEmpty() && playlists.isEmpty()) {
             Vacio(Icons.Rounded.LibraryMusic, "Todavía no hay música", "Busca canciones en «Buscar» o copia tus FLAC a la carpeta Música.")
         }
 
@@ -156,15 +194,27 @@ fun PantallaInicio(vm: VistaModelo, abrirPlaylist: (Long) -> Unit, abrirAjustes:
 
         if (verArtistas && artistas.isNotEmpty()) {
             Column(Modifier.entrada(3)) {
-                TituloEstante("Tus artistas")
+                TituloEstante("Tus artistas", "Los que más escuchas")
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(artistas, key = { it.nombre }) { a ->
-                        Column(Modifier.width(112.dp).clickable { vm.tocar(a.pistas, 0, de = a.nombre) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.width(112.dp).clickable { abrirArtista(a.nombre) }, horizontalAlignment = Alignment.CenterHorizontally) {
                             Portada(a.pistas.firstOrNull { it.portada.isNotEmpty() }?.portada.orEmpty(), 112.dp, 56.dp)
                             Text(a.nombre, color = C.blanco, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
                             Text("Artista", color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
                         }
+                    }
+                }
+            }
+        }
+
+        if (verMas && masEscuchadas.isNotEmpty()) {
+            Column(Modifier.entrada(4)) {
+                TituloEstante("Tus más escuchadas", "De los últimos 2 meses")
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(masEscuchadas.size, key = { masEscuchadas[it].uri }) { i ->
+                        val p = masEscuchadas[i]
+                        TarjetaCristal(p.titulo, p.artista, alTocar = { vm.tocar(masEscuchadas, i, de = "Tus más escuchadas") }) { t -> Portada(p.portada, t, 10.dp) }
                     }
                 }
             }
@@ -177,7 +227,7 @@ fun PantallaInicio(vm: VistaModelo, abrirPlaylist: (Long) -> Unit, abrirAjustes:
                     items(novedades.size) { i ->
                         val l = novedades[i]
                         TarjetaCristal(l.titulo, listOf(l.tipo, if (l.anio > 0) "${l.anio}" else "", l.artista).filter { it.isNotEmpty() }.joinToString(" · "),
-                            alTocar = { vm.tocarLanzamiento(l) }) { t ->
+                            alTocar = { abrirAlbum(l.id, l.titulo) }) { t ->
                             Box { Portada(l.portada.replace("=w226-h226", "=w320-h320"), t, 10.dp); BotonBajar(t) { vm.bajarLanzamiento(l) } }
                         }
                     }
@@ -187,6 +237,29 @@ fun PantallaInicio(vm: VistaModelo, abrirPlaylist: (Long) -> Unit, abrirAjustes:
         Spacer(Modifier.height(24.dp))
     }
 }
+
+/** 6: la tarjeta de «Tu 2026» (en diciembre y enero, con 60 minutos o más): abre las historias. */
+@Composable
+private fun TarjetaAnio(r: com.vortexine.player.motor.Wrapped.Resultado, pistas: List<Pista>, abrir: () -> Unit) {
+    val fuente = remember { MutableInteractionSource() }
+    val portada = r.topCanciones.firstOrNull()?.portada.orEmpty()
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).alPresionar(fuente)
+        .clip(RoundedCornerShape(20.dp))
+        .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF3B1FA3), C.morado, Color(0xFFD25CF5))))
+        .clickable(fuente, null, onClick = abrir)) {
+        Row(Modifier.padding(start = 18.dp, top = 16.dp, bottom = 16.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Tu ${r.anio}", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
+                Text("Tu año en Vortex Player ya está listo", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                Text("Míralo", color = C.morado, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(50)).background(Color.White).padding(horizontal = 16.dp, vertical = 6.dp))
+            }
+            Box(Modifier.graphicsLayerInclinada()) { Portada(portada, 84.dp, 10.dp) }
+        }
+    }
+}
+
+private fun Modifier.graphicsLayerInclinada() = this.then(Modifier.graphicsLayer { rotationZ = 6f; shadowElevation = 24f; shape = RoundedCornerShape(10.dp); clip = false })
 
 /** El botoncito de «Bajarlo a tu biblioteca» sobre la esquina de una portada. */
 @Composable
@@ -199,11 +272,12 @@ private fun BoxScope.BotonBajar(lado: Dp, alTocar: () -> Unit) {
 
 /** Una celda de la cuadrícula de recientes: la portada pegada a la izquierda y el nombre. */
 @Composable
-private fun RecienteCelda(r: Reciente, alTocar: () -> Unit) {
+private fun RecienteCelda(r: Celda, alTocar: () -> Unit) {
     val fuente = remember { MutableInteractionSource() }
     Row(Modifier.fillMaxWidth().alPresionar(fuente).cristal(RoundedCornerShape(12.dp)).clickable(fuente, null, onClick = alTocar),
         verticalAlignment = Alignment.CenterVertically) {
-        Mosaico(r.portadas, 56.dp, 0.dp, r.meGusta)
+        if (r.redonda) Box(Modifier.padding(4.dp)) { Portada(r.portadas.firstOrNull().orEmpty(), 48.dp, 24.dp) }
+        else Mosaico(r.portadas, 56.dp, 0.dp, r.tipo == "megusta")
         Text(r.nombre, color = C.blanco, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
             lineHeight = 16.sp, modifier = Modifier.padding(horizontal = 10.dp))
     }

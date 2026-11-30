@@ -34,6 +34,7 @@ import com.vortexine.player.reproductor.Ecualizador
 @Composable
 fun FilaPista(p: Pista, sonando: Boolean, alTocar: () -> Unit, gusta: Boolean = false, modifier: Modifier = Modifier, menu: @Composable ColumnScope.(cerrar: () -> Unit) -> Unit) {
     var abierto by remember { mutableStateOf(false) }
+    val abrirArtista = LocalAbrirArtista.current
     Row(
         modifier.fillMaxWidth().clickable(onClick = alTocar).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -45,8 +46,10 @@ fun FilaPista(p: Pista, sonando: Boolean, alTocar: () -> Unit, gusta: Boolean = 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (gusta) Icon(Icons.Rounded.Favorite, "Te gusta", tint = C.acento, modifier = Modifier.padding(end = 4.dp).size(14.dp))
                 Etiqueta(p.etiqueta, p.nivel)
-                Text((if (p.etiqueta.isNotEmpty()) "  " else "") + p.artista, color = C.tenue, fontSize = 13.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (p.etiqueta.isNotEmpty()) Spacer(Modifier.width(8.dp))
+                // 3: tocar el nombre abre la página del artista
+                Text(p.artista, color = C.tenue, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = if (p.artista.isBlank()) Modifier else Modifier.clickable { abrirArtista(com.vortexine.player.motor.Coleccion.artistaPrincipal(p.artista).ifEmpty { p.artista }) })
             }
         }
         Box {
@@ -191,6 +194,7 @@ fun PantallaPlaylist(vm: VistaModelo, id: Long, buscarFuera: (String) -> Unit = 
     val vivo = LocalFondoVivo.current
     val color = (if (p.meGusta) C.morado else colorAnimado(mosaico.firstOrNull().orEmpty())).let { if (vivo) it.copy(alpha = 0.5f) else it }
     val dentro = remember(pistas, playlists) { vm.pistasDe(id) }
+    val ctxPl = Contexto(if (p.meGusta) "megusta" else "playlist", id.toString(), p.nombre, mosaico.firstOrNull().orEmpty())
     var renombrar by remember { mutableStateOf(false) }
     var borrar by remember { mutableStateOf(false) }
     var paraPlaylist by remember { mutableStateOf<Cancion?>(null) }
@@ -213,7 +217,7 @@ fun PantallaPlaylist(vm: VistaModelo, id: Long, buscarFuera: (String) -> Unit = 
                 Text(cuantas(dentro.size) + duracionTotal(dentro), color = C.suave, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
             }
             Row(Modifier.padding(start = 8.dp, end = 20.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ vm.tocar(dentro, dentro.indices.random(), aleatorio = true, de = p.nombre) }, enabled = dentro.isNotEmpty()) {
+                IconButton({ vm.tocar(dentro, dentro.indices.random(), aleatorio = true, de = p.nombre, contexto = ctxPl) }, enabled = dentro.isNotEmpty()) {
                     Icon(Icons.Rounded.Shuffle, "Aleatorio", tint = C.suave)
                 }
                 // 1.6: la playlist como enlace, para mandársela a alguien
@@ -228,12 +232,12 @@ fun PantallaPlaylist(vm: VistaModelo, id: Long, buscarFuera: (String) -> Unit = 
                 }
                 Spacer(Modifier.weight(1f))
                 BotonTocar(sonandoAqui, 56.dp, dentro.isNotEmpty()) {
-                    if (dentro.any { it.uri == sonando.uri }) vm.pausarOSeguir() else vm.tocar(dentro, 0, de = p.nombre)
+                    if (dentro.any { it.uri == sonando.uri }) vm.pausarOSeguir() else vm.tocar(dentro, 0, de = p.nombre, contexto = ctxPl)
                 }
             }
         }
         items(dentro, key = { "p" + it.uri }) { t ->
-            Box(Modifier.animateItem()) { FilaPista(t, t.uri == sonando.uri, { vm.tocar(dentro, dentro.indexOf(t), de = p.nombre) }, t.uri in meGusta) { cerrar ->
+            Box(Modifier.animateItem()) { FilaPista(t, t.uri == sonando.uri, { vm.tocar(dentro, dentro.indexOf(t), de = p.nombre, contexto = ctxPl) }, t.uri in meGusta) { cerrar ->
                 OpcionesCancion(vm, t, t.uri in meGusta, cerrar)
                 if (!p.meGusta) DropdownMenuItem({ Text("Quitar de la playlist") }, { cerrar(); vm.quitarDe(id, t) },
                     leadingIcon = { Icon(Icons.Rounded.RemoveCircleOutline, null) })

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vortexine.player.motor.Letras
+import com.vortexine.player.motor.Traducir
+import com.vortexine.player.motor.Coleccion
+import com.vortexine.player.reproductor.Aleatorio
+import com.vortexine.player.reproductor.ModoAleatorio
 
 // Las pestañas de abajo. Ajustes (4) no tiene pestaña: se abre con el engrane de Inicio.
 private val PESTANAS = listOf(
@@ -53,19 +58,32 @@ fun App(vm: VistaModelo) {
     val aviso by vm.aviso.collectAsStateWithLifecycle()
     val vivo by vm.fondoPortada.collectAsStateWithLifecycle()
     val avisos = remember { SnackbarHostState() }
+    // 3: las páginas de artista y álbum se apilan encima de la pestaña (el botón atrás de Android las va quitando)
+    var paginas by rememberSaveable { mutableStateOf(ArrayList<String>()) }
+    var conectar by remember { mutableStateOf(false) }
+    val anioAbierto by vm.wrappedAbierto.collectAsStateWithLifecycle()
+    val anio by vm.wrapped.collectAsStateWithLifecycle()
+    val conectadaA by vm.remoto.conectadoA.collectAsStateWithLifecycle()
+    val estadoPc by vm.remoto.estado.collectAsStateWithLifecycle()
+    val controlandoPc by vm.controlandoPc.collectAsStateWithLifecycle()
+    val enRemoto = conectadaA != null && controlandoPc
+    val abrirArtista: (String) -> Unit = { n -> if (n.isNotBlank()) { grande = false; paginas = ArrayList(paginas + Destino("artista", "", n).aTexto()) } }
+    val abrirAlbum: (String, String) -> Unit = { id, n -> grande = false; paginas = ArrayList(paginas + Destino("album", id, n).aTexto()) }
 
     LaunchedEffect(aviso) {
         aviso?.let { avisos.showSnackbar(it); vm.aviso.value = null }
     }
-    BackHandler(enabled = grande || abierta != null || pestana != 0) {
+    BackHandler(enabled = anioAbierto || grande || paginas.isNotEmpty() || abierta != null || pestana != 0) {
         when {
+            anioAbierto -> vm.wrappedAbierto.value = false
             grande -> grande = false
+            paginas.isNotEmpty() -> paginas = ArrayList(paginas.dropLast(1))
             abierta != null -> abierta = null
             else -> pestana = 0
         }
     }
 
-    CompositionLocalProvider(LocalFondoVivo provides vivo) {
+    CompositionLocalProvider(LocalFondoVivo provides vivo, LocalAbrirArtista provides abrirArtista, LocalAbrirAlbum provides abrirAlbum) {
         Box(Modifier.fillMaxSize()) {
             // El fondo vivo va detrás de todo; con el reproductor grande abierto se queda quieto (el grande trae el suyo)
             if (vivo) FondoVivo(sonando.portada, animar = !grande) else Box(Modifier.fillMaxSize().background(C.fondo))
@@ -75,8 +93,9 @@ fun App(vm: VistaModelo) {
                 bottomBar = {
                     Column {
                         SeguirAqui(vm)   // 1.5: lo que dejaste sonando en la PC
-                        AnimatedVisibility(sonando.uri.isNotEmpty(), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                            MiniReproductor(sonando, vm) { grande = true }
+                        AnimatedVisibility(enRemoto || sonando.uri.isNotEmpty(), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                            if (enRemoto) MiniRemoto(estadoPc, conectadaA!!, vm, { grande = true }) { conectar = true }
+                            else MiniReproductor(sonando, vm, { conectar = true }) { grande = true }
                         }
                         BarraPestanas(pestana) { i -> if (pestana == i && i == 2) abierta = null; pestana = i }
                     }
@@ -90,13 +109,25 @@ fun App(vm: VistaModelo) {
                                 1 -> PantallaBuscar(vm)
                                 2 -> AnimatedContent(abierta, transitionSpec = { deLado(targetState != null) }, label = "playlist") { a ->
                                     Box(conDesenfoque().fillMaxSize()) {
-                                        if (a == null) PantallaBiblioteca(vm, abrirPlaylist = { abierta = it })
+                                        if (a == null) PantallaBiblioteca(vm, abrirPlaylist = { abierta = it },
+                                            alAbrirArtista = { abrirArtista(it.nombre) }, alAbrirAlbum = { abrirAlbum(it.id, it.nombre) })
                                         else PantallaPlaylist(vm, a, { q -> pestana = 1; if (q.isNotBlank()) vm.buscar(q) }) { abierta = null }
                                     }
                                 }
                                 3 -> PantallaEcualizador()
-                                else -> PantallaAjustes(vm) { pestana = 0 }
+                                else -> PantallaAjustes(vm, { pestana = 0 }, { conectar = true })
                             }
+                        }
+                    }
+                    // La página de artista o álbum abierta encima, con su propia animación de lado
+                    AnimatedContent(paginas.lastOrNull(), Modifier.fillMaxSize(), transitionSpec = { deLado(targetState != null) }, label = "páginas") { d ->
+                        if (d != null) Box(conDesenfoque().fillMaxSize()) {
+                            // la página tapa la pestaña de abajo: lleva su propio fondo (el vivo con la portada, o liso)
+                            if (vivo) FondoVivo(sonando.portada, animar = false) else Box(Modifier.fillMaxSize().background(C.fondo))
+                            val destino = Destino.deTexto(d)
+                            val atras = { paginas = ArrayList(paginas.dropLast(1)) }
+                            if (destino.tipo == "album") PantallaAlbum(vm, destino.id, destino.nombre, atras)
+                            else PantallaArtista(vm, destino.nombre, destino.id, atras)
                         }
                     }
                 }
@@ -104,7 +135,15 @@ fun App(vm: VistaModelo) {
             AnimatedVisibility(grande,
                 enter = slideInVertically(spring(dampingRatio = 0.9f, stiffness = 320f)) { it } + fadeIn(tween(200)),
                 exit = slideOutVertically(tween(280, easing = FastOutLinearInEasing)) { it } + fadeOut(tween(250))) {
-                Box(conDesenfoque()) { Reproductor(sonando, vm) { grande = false } }
+                Box(conDesenfoque()) {
+                    if (enRemoto) ReproductorRemoto(estadoPc, conectadaA!!, vm, { grande = false }) { conectar = true }
+                    else Reproductor(sonando, vm, { conectar = true }) { grande = false }
+                }
+            }
+            if (conectar) HojaConectar(vm) { conectar = false }
+            // 6: «Tu 2026», historias a pantalla completa encima de todo
+            AnimatedVisibility(anioAbierto && anio != null, enter = fadeIn(tween(300)) + scaleIn(tween(400), 0.92f), exit = fadeOut(tween(250)) + scaleOut(tween(250), 0.96f)) {
+                anio?.let { PantallaTuAnio(vm, it) { vm.wrappedAbierto.value = false } }
             }
         }
     }
@@ -189,7 +228,7 @@ private fun Practicar(vm: VistaModelo, s: Sonando, cerrar: () -> Unit) {
 
 /** La barra de la canción que suena: una lámina de cristal con la portada, el ❤️ y los controles en blanco. */
 @Composable
-fun MiniReproductor(s: Sonando, vm: VistaModelo, abrir: () -> Unit) {
+fun MiniReproductor(s: Sonando, vm: VistaModelo, aparatos: () -> Unit, abrir: () -> Unit) {
     val forma = RoundedCornerShape(18.dp)
     Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).cristal(forma, fuerte = true).clickable(onClick = abrir)) {
         Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -197,11 +236,12 @@ fun MiniReproductor(s: Sonando, vm: VistaModelo, abrir: () -> Unit) {
                 Row(conDesenfoque(), verticalAlignment = Alignment.CenterVertically) {
                     Portada(s.portada, 44.dp, 8.dp)
                     Column(Modifier.padding(horizontal = 10.dp)) {
-                        Text(s.titulo, color = C.blanco, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text((if (s.reco) "✨ " else "") + s.titulo, color = C.blanco, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(s.artista, color = C.blanco.copy(alpha = 0.65f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
+            IconButton(aparatos, Modifier.size(40.dp)) { Icon(Icons.Rounded.Devices, "Conectar con tu PC", tint = C.blanco.copy(alpha = 0.8f), modifier = Modifier.size(22.dp)) }
             Corazon(vm, s.uri, 24.dp)
             val fuente = remember { MutableInteractionSource() }
             IconButton(vm::pausarOSeguir, Modifier.alPresionar(fuente), interactionSource = fuente) {
@@ -217,7 +257,7 @@ fun MiniReproductor(s: Sonando, vm: VistaModelo, abrir: () -> Unit) {
 }
 
 @Composable
-fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
+fun Reproductor(s: Sonando, vm: VistaModelo, aparatos: () -> Unit, cerrar: () -> Unit) {
     var arrastrando by remember { mutableStateOf<Float?>(null) }
     var letraGrande by rememberSaveable { mutableStateOf(false) }
     var verCola by remember { mutableStateOf(false) }
@@ -230,6 +270,8 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
     val letra by vm.letra.collectAsStateWithLifecycle()
     val buscandoLetra by vm.buscandoLetra.collectAsStateWithLifecycle()
     val color = colorAnimado(s.portada)
+    val abrirArtista = LocalAbrirArtista.current
+    val modoAleatorio by vm.modoAleatorio.collectAsStateWithLifecycle()
     BackHandler(letraGrande) { letraGrande = false }
 
     val vivo = LocalFondoVivo.current
@@ -248,7 +290,7 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
                             Text("TOCANDO DESDE", color = C.blanco.copy(alpha = 0.7f), fontSize = 11.sp, letterSpacing = 1.sp)
                             Text(origen.ifEmpty { "Tu música" }, color = C.blanco, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Spacer(Modifier.width(48.dp))
+                        IconButton(aparatos) { Icon(Icons.Rounded.Devices, "Conectar con tu PC", tint = C.blanco.copy(alpha = 0.85f)) }
                     }
                     Spacer(Modifier.weight(0.5f))
                     // La portada se encoge un poco en pausa y crece con resorte al tocar
@@ -264,8 +306,11 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AnimatedContent(s.uri, transitionSpec = { cambioDeCancion() }, modifier = Modifier.weight(1f), label = "título") { _ ->
                             Column(conDesenfoque().fillMaxWidth()) {
-                                Text(s.titulo, color = C.blanco, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(s.artista, color = C.blanco.copy(alpha = 0.7f), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text((if (s.reco) "✨ " else "") + s.titulo, color = C.blanco, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                // 3: tocar el nombre abre la página del artista
+                                Text(s.artista, color = C.blanco.copy(alpha = 0.7f), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = if (s.artista.isBlank()) Modifier else Modifier.clickable { abrirArtista(Coleccion.artistaPrincipal(s.artista).ifEmpty { s.artista }) })
+                                if (s.reco) Text("Recomendada para ti · toca + para guardarla", color = C.acento, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                                 Spacer(Modifier.height(6.dp))
                                 Etiqueta(s.etiqueta, s.nivel)
                             }
@@ -283,9 +328,7 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(vm::alternarAleatorio) {
-                            Icon(Icons.Rounded.Shuffle, "Aleatorio", tint = if (s.aleatorio) C.acento else C.blanco)
-                        }
+                        IconButton(vm::alternarAleatorio) { IconoAleatorio(if (s.aleatorio) modoAleatorio.takeIf { it != ModoAleatorio.NO } ?: ModoAleatorio.SI else ModoAleatorio.NO) }
                         IconButton({ vm.anterior() }, Modifier.size(56.dp)) { Icon(Icons.Rounded.SkipPrevious, "Anterior", Modifier.size(40.dp), tint = C.blanco) }
                         BotonTocar(s.tocando, 72.dp, blanco = true) { vm.pausarOSeguir() }
                         IconButton({ vm.siguiente() }, Modifier.size(56.dp), enabled = s.haySiguiente) {
@@ -341,6 +384,7 @@ private fun TarjetaLetra(letra: Letras.Letra?, buscando: Boolean, s: Sonando, co
             Text("Letra", color = C.blanco, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             if (letra != null) Icon(Icons.Rounded.OpenInFull, "Ver toda la letra", tint = C.blanco)
         }
+        if (letra != null) SelectorLetra(vm, Modifier.padding(top = 8.dp))
         Spacer(Modifier.height(10.dp))
         when {
             letra != null -> LineasLetra(letra, s, vm, Modifier.height(300.dp), 20.sp)
@@ -366,6 +410,7 @@ private fun LetraCompleta(letra: Letras.Letra, s: Sonando, color: Color, vm: Vis
                 Icon(if (s.tocando) Icons.Rounded.PauseCircle else Icons.Rounded.PlayCircle, "Tocar o pausar", tint = C.blanco, modifier = Modifier.size(40.dp))
             }
         }
+        SelectorLetra(vm, Modifier.padding(start = 8.dp, bottom = 8.dp))
         LineasLetra(letra, s, vm, Modifier.weight(1f), 26.sp)
     }
     }
@@ -376,6 +421,9 @@ private fun LetraCompleta(letra: Letras.Letra, s: Sonando, color: Color, vm: Vis
 private fun LineasLetra(letra: Letras.Letra, s: Sonando, vm: VistaModelo, modifier: Modifier, tam: TextUnit) {
     val lista = rememberLazyListState()
     val actual = if (letra.sincronizada) Letras.actual(letra.lineas, s.posicion) else -1
+    val trad by vm.traduccion.collectAsStateWithLifecycle()
+    val modoElegido by vm.modoLetra.collectAsStateWithLifecycle()
+    val modo = modoDisponible(trad, modoElegido)
     LaunchedEffect(actual) { if (actual >= 0) lista.animateScrollToItem((actual - 1).coerceAtLeast(0)) }
     LazyColumn(modifier, state = lista, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 120.dp)) {
         itemsIndexed(letra.lineas) { i, l ->
@@ -386,10 +434,41 @@ private fun LineasLetra(letra: Letras.Letra, s: Sonando, vm: VistaModelo, modifi
             }
             val tinta by animateColorAsState(objetivo, tween(350), label = "línea")
             val escala by animateFloatAsState(if (i == actual) 1.03f else 1f, spring(dampingRatio = 0.7f, stiffness = 300f), label = "escala")
-            Text(l.texto.ifEmpty { if (letra.sincronizada) "♪" else "" }, color = tinta, fontSize = tam, fontWeight = FontWeight.Bold, lineHeight = tam * 1.25f,
-                modifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = escala; scaleY = escala; transformOrigin = TransformOrigin(0f, 0.5f) }
-                    .clickable(enabled = letra.sincronizada && l.ms >= 0) { vm.ir(l.ms) })
+            val extra = if (modo == Traducir.Modo.ORIGINAL || l.texto.isBlank()) "" else trad?.linea(modo, i).orEmpty()
+            Column(Modifier.fillMaxWidth().graphicsLayer { scaleX = escala; scaleY = escala; transformOrigin = TransformOrigin(0f, 0.5f) }
+                .clickable(enabled = letra.sincronizada && l.ms >= 0) { vm.ir(l.ms) }) {
+                Text(l.texto.ifEmpty { if (letra.sincronizada) "♪" else "" }, color = tinta, fontSize = tam, fontWeight = FontWeight.Bold, lineHeight = tam * 1.25f)
+                // 5: la traducción o la pronunciación debajo de cada línea, más chica y tenue
+                if (extra.isNotEmpty()) Text(extra, color = tinta.copy(alpha = tinta.alpha * 0.8f), fontSize = tam * 0.62f, fontWeight = FontWeight.Medium,
+                    lineHeight = tam * 0.8f, modifier = Modifier.padding(top = 2.dp))
+            }
         }
+    }
+}
+
+/** El modo que de verdad se puede mostrar para esta canción (si no hay romaji o traducción, vuelve al original). */
+private fun modoDisponible(t: Traducir.Traduccion?, elegido: Traducir.Modo) = when {
+    t == null -> Traducir.Modo.ORIGINAL
+    elegido == Traducir.Modo.TRADUCCION && t.hayTraduccion -> elegido
+    elegido == Traducir.Modo.PRONUNCIACION && t.hayRomaji -> elegido
+    else -> Traducir.Modo.ORIGINAL
+}
+
+/** 5: «Original · Traducción · Pronunciación». Solo salen los que esta canción tiene; sin ninguno, no sale nada. */
+@Composable
+private fun SelectorLetra(vm: VistaModelo, modifier: Modifier = Modifier) {
+    val t by vm.traduccion.collectAsStateWithLifecycle()
+    val elegido by vm.modoLetra.collectAsStateWithLifecycle()
+    val tr = t ?: return
+    if (!tr.hayTraduccion && !tr.hayRomaji) return
+    val actual = modoDisponible(tr, elegido)
+    val opciones = buildList {
+        add(Traducir.Modo.ORIGINAL to "Original")
+        if (tr.hayTraduccion) add(Traducir.Modo.TRADUCCION to "Traducción")
+        if (tr.hayRomaji) add(Traducir.Modo.PRONUNCIACION to "Pronunciación")
+    }
+    Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        opciones.forEach { (m, nombre) -> Ficha(nombre, actual == m) { vm.ponerModoLetra(m) } }
     }
 }
 
@@ -402,7 +481,15 @@ fun Corazon(vm: VistaModelo, uri: String, tam: androidx.compose.ui.unit.Dp) {
     com.vortexine.player.reproductor.Radio.idDe(uri)?.let { id ->
         val bajadas by vm.bajadas.collectAsStateWithLifecycle()
         val cola by vm.cola.collectAsStateWithLifecycle()
+        val s by vm.sonando.collectAsStateWithLifecycle()
         val lista = id in bajadas || cola.any { it.cancion.id == id && it.error.isEmpty() }
+        if (s.reco) {   // 4: la recomendada del aleatorio inteligente: «+» la baja y la agrega a la playlist de donde suena
+            IconButton({ vm.agregarReco(id, s.titulo, s.artista, s.portada, s.duracion) }, enabled = !lista) {
+                Icon(if (lista) Icons.Rounded.Check else Icons.Rounded.AddCircleOutline, if (lista) "Ya la tienes" else "Agregar a tu música",
+                    tint = if (lista) C.exito else C.acento, modifier = Modifier.size(tam))
+            }
+            return
+        }
         IconButton({ vm.bajarDeLaRadio(vm.sonando.value) }, enabled = !lista) {
             Icon(if (lista) Icons.Rounded.DownloadDone else Icons.Rounded.Download, if (lista) "Bajando a tu biblioteca" else "Bajar a tu biblioteca",
                 tint = if (lista) C.acento else C.blanco, modifier = Modifier.size(tam))
@@ -490,8 +577,11 @@ private fun Cola(vm: VistaModelo, s: Sonando, cerrar: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically) {
                     Portada(e.pista.portada, 48.dp)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(e.pista.titulo, color = C.texto, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(e.pista.artista, color = C.tenue, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text((if (e.reco) "✨ " else "") + e.pista.titulo, color = C.texto, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (e.reco) "Recomendada · " + e.pista.artista else e.pista.artista, color = if (e.reco) C.acento else C.tenue, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (e.reco) IconButton({ vm.agregarReco(e.pista.videoId, e.pista.titulo, e.pista.artista, e.pista.portada, e.pista.duracionMs) }) {
+                        Icon(Icons.Rounded.AddCircleOutline, "Agregar a tu música", tint = C.acento)
                     }
                     IconButton({ vm.quitarDeCola(e.indice) }) { Icon(Icons.Rounded.Close, "Quitar de la cola", tint = C.tenue) }
                 }
