@@ -46,6 +46,9 @@ class ServicioReproduccion : MediaSessionService() {
         fundido = Fundido(this, jugador, sesionAudio).also { it.empezar() }
         // 1.4: la radio sin fin y lo que cuenta para «Tu resumen»
         jugador.addListener(RadioSinFin(this, jugador))
+        // 4: el aleatorio inteligente (1 recomendada por cada 3 tuyas)
+        Aleatorio.cargar(this)
+        Aleatorio.escuchador = AleatorioInteligente(this, jugador).also { jugador.addListener(it) }
         escuchas = Escuchas(this, jugador).also { jugador.addListener(it) }
         subirSonando = SubirSonando(this, jugador).also { jugador.addListener(it) }   // 1.5: seguir en la PC
         jugador.addListener(object : androidx.media3.common.Player.Listener {
@@ -75,6 +78,7 @@ class ServicioReproduccion : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        Aleatorio.escuchador = null
         escuchas?.soltar()
         subirSonando?.run { subir(); soltar() }
         letraEnPantalla?.soltar()
