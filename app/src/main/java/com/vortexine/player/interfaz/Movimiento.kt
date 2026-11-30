@@ -78,17 +78,29 @@ fun Modifier.alPresionar(fuente: MutableInteractionSource): Modifier {
     return graphicsLayer { scaleX = escala; scaleY = escala }
 }
 
-/** El botón redondo de tocar, como el verde de Spotify (aquí morado de Obsidian). */
+/** El botón redondo de tocar: morado de Obsidian, o blanco con el ícono negro (el del reproductor grande). */
 @Composable
-fun BotonTocar(tocando: Boolean, tam: Dp = 56.dp, habilitado: Boolean = true, alTocar: () -> Unit) {
+fun BotonTocar(tocando: Boolean, tam: Dp = 56.dp, habilitado: Boolean = true, blanco: Boolean = false, alTocar: () -> Unit) {
     val fuente = remember { MutableInteractionSource() }
     FilledIconButton(alTocar, Modifier.size(tam).alPresionar(fuente), enabled = habilitado, shape = CircleShape,
         interactionSource = fuente,
-        colors = IconButtonDefaults.filledIconButtonColors(containerColor = C.morado, contentColor = C.blanco)) {
+        colors = IconButtonDefaults.filledIconButtonColors(containerColor = if (blanco) Color.White else C.morado,
+            contentColor = if (blanco) Color.Black else C.blanco)) {
         AnimatedContent(tocando, transitionSpec = { (scaleIn(spring(0.6f, 500f)) + fadeIn()).togetherWith(scaleOut() + fadeOut()) }, label = "icono") {
             Icon(if (it) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Tocar o pausar", Modifier.size(tam * 0.55f))
         }
     }
+}
+
+/** Entrada suave de una sección: sube unos dp y aparece, una tras otra (`i` = su turno). */
+@Composable
+fun Modifier.entrada(i: Int): Modifier {
+    val a = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(i * 70L)
+        a.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+    }
+    return graphicsLayer { alpha = a.value; translationY = (1f - a.value) * 26.dp.toPx() }
 }
 
 // --- Portadas -----------------------------------------------------------------------------------------

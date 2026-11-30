@@ -120,6 +120,10 @@ class VistaModelo(app: Application) : AndroidViewModel(app) {
     val avisoResumen = MutableStateFlow(false)
     private val ajustes = app.getSharedPreferences("ajustes", android.content.Context.MODE_PRIVATE)
 
+    // Rediseño B «Portada viva»: el fondo con la portada de lo que suena (prendido de fábrica)
+    val fondoPortada = MutableStateFlow(ajustes.getBoolean("fondo_portada", true))
+    fun ponerFondoPortada(v: Boolean) { ajustes.edit().putBoolean("fondo_portada", v).apply(); fondoPortada.value = v }
+
     // 1.5: tu mezcla del día, seguir lo de la PC, lo nuevo de tus artistas, practicar y el despertador
     val mezcla = MutableStateFlow(Mezcla.leer(app))
     val seguir = MutableStateFlow<JSONObject?>(null)

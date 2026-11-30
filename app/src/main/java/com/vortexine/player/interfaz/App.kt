@@ -21,6 +21,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -33,12 +36,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vortexine.player.motor.Letras
 
+// Las pestañas de abajo. Ajustes (4) no tiene pestaña: se abre con el engrane de Inicio.
 private val PESTANAS = listOf(
-    Triple("Biblioteca", Icons.Rounded.LibraryMusic, 0),
+    Triple("Inicio", Icons.Rounded.Home, 0),
     Triple("Buscar", Icons.Rounded.Search, 1),
-    Triple("Playlists", Icons.Rounded.QueueMusic, 2),
+    Triple("Biblioteca", Icons.Rounded.LibraryMusic, 2),
     Triple("Ecualizador", Icons.Rounded.GraphicEq, 3),
-    Triple("Ajustes", Icons.Rounded.Settings, 4),
 )
 
 @Composable
@@ -48,59 +51,79 @@ fun App(vm: VistaModelo) {
     var grande by rememberSaveable { mutableStateOf(false) }
     val sonando by vm.sonando.collectAsStateWithLifecycle()
     val aviso by vm.aviso.collectAsStateWithLifecycle()
+    val vivo by vm.fondoPortada.collectAsStateWithLifecycle()
     val avisos = remember { SnackbarHostState() }
 
     LaunchedEffect(aviso) {
         aviso?.let { avisos.showSnackbar(it); vm.aviso.value = null }
     }
-    BackHandler(enabled = grande || abierta != null) { if (grande) grande = false else abierta = null }
+    BackHandler(enabled = grande || abierta != null || pestana != 0) {
+        when {
+            grande -> grande = false
+            abierta != null -> abierta = null
+            else -> pestana = 0
+        }
+    }
 
-    Box(Modifier.fillMaxSize().background(C.fondo)) {
-        Scaffold(
-            containerColor = C.fondo,
-            snackbarHost = { SnackbarHost(avisos) },
-            bottomBar = {
-                Column(Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, C.barra), endY = 120f))) {
-                    SeguirAqui(vm)   // 1.5: lo que dejaste sonando en la PC
-                    AnimatedVisibility(sonando.uri.isNotEmpty(), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                        MiniReproductor(sonando, vm) { grande = true }
-                    }
-                    NavigationBar(containerColor = C.barra, tonalElevation = 0.dp) {
-                        PESTANAS.forEach { (nombre, icono, i) ->
-                            NavigationBarItem(
-                                selected = pestana == i, onClick = { if (pestana == i && i == 2) abierta = null; pestana = i },
-                                icon = { Icon(icono, nombre) }, label = { Text(nombre, fontSize = 11.sp, maxLines = 1) },
-                                colors = NavigationBarItemDefaults.colors(indicatorColor = Color.Transparent,
-                                    selectedIconColor = C.blanco, selectedTextColor = C.blanco,
-                                    unselectedIconColor = C.tenue, unselectedTextColor = C.tenue),
-                            )
+    CompositionLocalProvider(LocalFondoVivo provides vivo) {
+        Box(Modifier.fillMaxSize()) {
+            // El fondo vivo va detrás de todo; con el reproductor grande abierto se queda quieto (el grande trae el suyo)
+            if (vivo) FondoVivo(sonando.portada, animar = !grande) else Box(Modifier.fillMaxSize().background(C.fondo))
+            Scaffold(
+                containerColor = Color.Transparent,
+                snackbarHost = { SnackbarHost(avisos) },
+                bottomBar = {
+                    Column {
+                        SeguirAqui(vm)   // 1.5: lo que dejaste sonando en la PC
+                        AnimatedVisibility(sonando.uri.isNotEmpty(), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                            MiniReproductor(sonando, vm) { grande = true }
                         }
+                        BarraPestanas(pestana) { i -> if (pestana == i && i == 2) abierta = null; pestana = i }
                     }
-                }
-            },
-        ) { margen ->
-            Box(Modifier.padding(margen)) {
-                AnimatedContent(pestana, transitionSpec = { entrePestanas() }, label = "pestañas") { p ->
-                    Box(conDesenfoque().fillMaxSize()) {
-                        when (p) {
-                            0 -> PantallaBiblioteca(vm) { pestana = 4 }
-                            1 -> PantallaBuscar(vm)
-                            2 -> AnimatedContent(abierta, transitionSpec = { deLado(targetState != null) }, label = "playlist") { a ->
-                                Box(conDesenfoque().fillMaxSize()) {
-                                    if (a == null) PantallaPlaylists(vm) { abierta = it } else PantallaPlaylist(vm, a, { q -> pestana = 1; if (q.isNotBlank()) vm.buscar(q) }) { abierta = null }
+                },
+            ) { margen ->
+                Box(Modifier.padding(margen)) {
+                    AnimatedContent(pestana, transitionSpec = { entrePestanas() }, label = "pestañas") { p ->
+                        Box(conDesenfoque().fillMaxSize()) {
+                            when (p) {
+                                0 -> PantallaInicio(vm, { abierta = it; pestana = 2 }, { pestana = 4 }, { pestana = 4 })
+                                1 -> PantallaBuscar(vm)
+                                2 -> AnimatedContent(abierta, transitionSpec = { deLado(targetState != null) }, label = "playlist") { a ->
+                                    Box(conDesenfoque().fillMaxSize()) {
+                                        if (a == null) PantallaBiblioteca(vm, abrirPlaylist = { abierta = it })
+                                        else PantallaPlaylist(vm, a, { q -> pestana = 1; if (q.isNotBlank()) vm.buscar(q) }) { abierta = null }
+                                    }
                                 }
+                                3 -> PantallaEcualizador()
+                                else -> PantallaAjustes(vm) { pestana = 0 }
                             }
-                            3 -> PantallaEcualizador()
-                            else -> PantallaAjustes(vm)
                         }
                     }
                 }
             }
+            AnimatedVisibility(grande,
+                enter = slideInVertically(spring(dampingRatio = 0.9f, stiffness = 320f)) { it } + fadeIn(tween(200)),
+                exit = slideOutVertically(tween(280, easing = FastOutLinearInEasing)) { it } + fadeOut(tween(250))) {
+                Box(conDesenfoque()) { Reproductor(sonando, vm) { grande = false } }
+            }
         }
-        AnimatedVisibility(grande,
-            enter = slideInVertically(spring(dampingRatio = 0.9f, stiffness = 320f)) { it } + fadeIn(tween(200)),
-            exit = slideOutVertically(tween(280, easing = FastOutLinearInEasing)) { it } + fadeOut(tween(250))) {
-            Box(conDesenfoque()) { Reproductor(sonando, vm) { grande = false } }
+    }
+}
+
+/** La barra de pestañas: una lámina de cristal flotando abajo, con el ícono elegido en blanco. */
+@Composable
+private fun BarraPestanas(actual: Int, alElegir: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp)
+        .cristal(RoundedCornerShape(24.dp)).padding(vertical = 6.dp)) {
+        PESTANAS.forEach { (nombre, icono, i) ->
+            val elegida = actual == i
+            val tinta by animateColorAsState(if (elegida) Color.White else Color.White.copy(alpha = 0.55f), tween(250), label = "pestaña")
+            val escala by animateFloatAsState(if (elegida) 1.08f else 1f, spring(dampingRatio = 0.6f, stiffness = 400f), label = "escala pestaña")
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { alElegir(i) }.padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(icono, nombre, tint = tinta, modifier = Modifier.size(24.dp).graphicsLayer { scaleX = escala; scaleY = escala })
+                Text(nombre, color = tinta, fontSize = 11.sp, fontWeight = if (elegida) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            }
         }
     }
 }
@@ -113,7 +136,7 @@ private fun SeguirAqui(vm: VistaModelo) {
         val o = d ?: return@AnimatedVisibility
         val min = ((System.currentTimeMillis() - o.optLong("cuando")) / 60_000).toInt()
         val hace = if (min < 1) "hace un momento" else if (min < 60) "hace $min min" else "hace ${min / 60} h"
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(C.tarjeta)
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).cristal(RoundedCornerShape(16.dp))
             .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Computer, null, tint = C.lila, modifier = Modifier.size(22.dp))
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
@@ -133,7 +156,7 @@ private fun SeguirAqui(vm: VistaModelo) {
 private fun Practicar(vm: VistaModelo, s: Sonando, cerrar: () -> Unit) {
     val v by vm.velocidad.collectAsStateWithLifecycle()
     val t by vm.tramo.collectAsStateWithLifecycle()
-    ModalBottomSheet(cerrar, containerColor = C.tarjeta) {
+    HojaCristal(cerrar) {
         Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 28.dp)) {
             Text("Practicar", color = C.blanco, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text("Para sacar la canción en el piano: más lenta sin que cambie el tono, y repite el pedazo que estás aprendiendo.",
@@ -164,30 +187,30 @@ private fun Practicar(vm: VistaModelo, s: Sonando, cerrar: () -> Unit) {
     }
 }
 
-/** La barra de la canción que suena: una tarjeta del color de la portada, como en Spotify. */
+/** La barra de la canción que suena: una lámina de cristal con la portada, el ❤️ y los controles en blanco. */
 @Composable
 fun MiniReproductor(s: Sonando, vm: VistaModelo, abrir: () -> Unit) {
-    val color = colorAnimado(s.portada)
-    Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(color).clickable(onClick = abrir)) {
+    val forma = RoundedCornerShape(18.dp)
+    Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).cristal(forma, fuerte = true).clickable(onClick = abrir)) {
         Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             AnimatedContent(s.uri, transitionSpec = { cambioDeCancion() }, modifier = Modifier.weight(1f), label = "mini") { _ ->
                 Row(conDesenfoque(), verticalAlignment = Alignment.CenterVertically) {
-                    Portada(s.portada, 40.dp, 4.dp)
+                    Portada(s.portada, 44.dp, 8.dp)
                     Column(Modifier.padding(horizontal = 10.dp)) {
-                        Text(s.titulo, color = C.blanco, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(s.artista, color = C.blanco.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(s.titulo, color = C.blanco, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(s.artista, color = C.blanco.copy(alpha = 0.65f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
             Corazon(vm, s.uri, 24.dp)
             val fuente = remember { MutableInteractionSource() }
             IconButton(vm::pausarOSeguir, Modifier.alPresionar(fuente), interactionSource = fuente) {
-                Icon(if (s.tocando) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Tocar o pausar", tint = C.blanco, modifier = Modifier.size(30.dp))
+                Icon(if (s.tocando) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Tocar o pausar", tint = C.blanco, modifier = Modifier.size(32.dp))
             }
-            IconButton({ vm.siguiente() }, enabled = s.haySiguiente) { Icon(Icons.Rounded.SkipNext, "Siguiente", tint = C.blanco) }
+            IconButton({ vm.siguiente() }, enabled = s.haySiguiente) { Icon(Icons.Rounded.SkipNext, "Siguiente", tint = C.blanco.copy(alpha = if (s.haySiguiente) 1f else 0.35f)) }
         }
         val avance by animateFloatAsState(if (s.duracion > 0) s.posicion.toFloat() / s.duracion else 0f, tween(250, easing = LinearEasing), label = "avance")
-        Box(Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp).fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)).background(C.blanco.copy(alpha = 0.25f))) {
+        Box(Modifier.align(Alignment.BottomStart).padding(horizontal = 14.dp).fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)).background(C.blanco.copy(alpha = 0.2f))) {
             Box(Modifier.fillMaxWidth(avance.coerceIn(0f, 1f)).fillMaxHeight().background(C.blanco))
         }
     }
@@ -209,7 +232,11 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
     val color = colorAnimado(s.portada)
     BackHandler(letraGrande) { letraGrande = false }
 
-    Box(Modifier.fillMaxSize().background(C.fondo).background(Brush.verticalGradient(listOf(color, C.fondo)))) {
+    val vivo = LocalFondoVivo.current
+    Box(Modifier.fillMaxSize()) {
+        // Con el fondo vivo, la portada de esta canción ocupa toda la pantalla; apagado, el degradado del color como antes
+        if (vivo) FondoVivo(s.portada, velo = 0.42f)
+        else Box(Modifier.fillMaxSize().background(C.fondo).background(Brush.verticalGradient(listOf(color, C.fondo))))
         BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
             val alto = maxHeight
             val ancho = maxWidth
@@ -228,8 +255,8 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
                     val escala by animateFloatAsState(if (s.tocando) 1f else 0.88f, spring(dampingRatio = 0.6f, stiffness = 220f), label = "portada")
                     AnimatedContent(s.portada, transitionSpec = { cambioDeCancion() }, label = "portada grande") { url ->
                         Box(conDesenfoque().fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Box(Modifier.graphicsLayer { scaleX = escala; scaleY = escala; shadowElevation = 24f; shape = RoundedCornerShape(8.dp); clip = true }) {
-                                Portada(url.replace("=w226-h226", "=w600-h600"), minOf(ancho - 48.dp, 360.dp), 8.dp)
+                            Box(Modifier.graphicsLayer { scaleX = escala; scaleY = escala; shadowElevation = 48f; shape = RoundedCornerShape(16.dp); clip = true }) {
+                                Portada(url.replace("=w226-h226", "=w600-h600"), minOf(ancho - 48.dp, 360.dp), 16.dp)
                             }
                         }
                     }
@@ -237,7 +264,7 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AnimatedContent(s.uri, transitionSpec = { cambioDeCancion() }, modifier = Modifier.weight(1f), label = "título") { _ ->
                             Column(conDesenfoque().fillMaxWidth()) {
-                                Text(s.titulo, color = C.blanco, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(s.titulo, color = C.blanco, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(s.artista, color = C.blanco.copy(alpha = 0.7f), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Spacer(Modifier.height(6.dp))
                                 Etiqueta(s.etiqueta, s.nivel)
@@ -260,7 +287,7 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
                             Icon(Icons.Rounded.Shuffle, "Aleatorio", tint = if (s.aleatorio) C.acento else C.blanco)
                         }
                         IconButton({ vm.anterior() }, Modifier.size(56.dp)) { Icon(Icons.Rounded.SkipPrevious, "Anterior", Modifier.size(40.dp), tint = C.blanco) }
-                        BotonTocar(s.tocando, 68.dp) { vm.pausarOSeguir() }
+                        BotonTocar(s.tocando, 72.dp, blanco = true) { vm.pausarOSeguir() }
                         IconButton({ vm.siguiente() }, Modifier.size(56.dp), enabled = s.haySiguiente) {
                             Icon(Icons.Rounded.SkipNext, "Siguiente", Modifier.size(40.dp), tint = if (s.haySiguiente) C.blanco else C.blanco.copy(alpha = 0.3f))
                         }
@@ -308,7 +335,7 @@ fun Reproductor(s: Sonando, vm: VistaModelo, cerrar: () -> Unit) {
 /** La tarjeta de la letra debajo del reproductor (como Spotify): sigue la canción línea por línea. */
 @Composable
 private fun TarjetaLetra(letra: Letras.Letra?, buscando: Boolean, s: Sonando, color: Color, vm: VistaModelo, abrir: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(color).background(Color.Black.copy(alpha = 0.15f))
+    Column(Modifier.fillMaxWidth().cristal(RoundedCornerShape(20.dp), fuerte = true)
         .clickable(enabled = letra != null, onClick = abrir).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Letra", color = C.blanco, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -325,7 +352,9 @@ private fun TarjetaLetra(letra: Letras.Letra?, buscando: Boolean, s: Sonando, co
 
 @Composable
 private fun LetraCompleta(letra: Letras.Letra, s: Sonando, color: Color, vm: VistaModelo, cerrar: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(color).background(Color.Black.copy(alpha = 0.15f)).systemBarsPadding().padding(horizontal = 20.dp)) {
+    Box(Modifier.fillMaxSize()) {
+        if (LocalFondoVivo.current) FondoVivo(s.portada, velo = 0.5f) else Box(Modifier.fillMaxSize().background(color).background(Color.Black.copy(alpha = 0.15f)))
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(cerrar) { Icon(Icons.Rounded.KeyboardArrowDown, "Cerrar", tint = C.blanco, modifier = Modifier.size(32.dp)) }
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
@@ -338,6 +367,7 @@ private fun LetraCompleta(letra: Letras.Letra, s: Sonando, color: Color, vm: Vis
             }
         }
         LineasLetra(letra, s, vm, Modifier.weight(1f), 26.sp)
+    }
     }
 }
 
@@ -352,7 +382,7 @@ private fun LineasLetra(letra: Letras.Letra, s: Sonando, vm: VistaModelo, modifi
             val objetivo = when {
                 !letra.sincronizada || i == actual -> C.blanco
                 i < actual -> C.blanco.copy(alpha = 0.55f)
-                else -> Color.Black.copy(alpha = 0.55f)
+                else -> C.blanco.copy(alpha = 0.28f)
             }
             val tinta by animateColorAsState(objetivo, tween(350), label = "línea")
             val escala by animateFloatAsState(if (i == actual) 1.03f else 1f, spring(dampingRatio = 0.7f, stiffness = 300f), label = "escala")
@@ -405,7 +435,7 @@ private fun textoDormir(e: com.vortexine.player.reproductor.Temporizador.Estado)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Dormir(vm: VistaModelo, e: com.vortexine.player.reproductor.Temporizador.Estado, cerrar: () -> Unit) {
-    ModalBottomSheet(cerrar, containerColor = C.tarjeta) {
+    HojaCristal(cerrar) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text("Temporizador para dormir", color = C.blanco, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 24.dp))
             Text(if (e.activo) "La música se pausa en " + textoDormir(e).lowercase() else "La música se pausa sola (bajando el volumen) cuando digas.",
@@ -429,7 +459,7 @@ private fun Cola(vm: VistaModelo, s: Sonando, cerrar: () -> Unit) {
     val siguientes by vm.siguientes.collectAsStateWithLifecycle()
     val origen by vm.origen.collectAsStateWithLifecycle()
     val radio by vm.radio.collectAsStateWithLifecycle()
-    ModalBottomSheet(cerrar, containerColor = C.tarjeta, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    HojaCristal(cerrar, rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(0.9f), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 Text("A continuación", color = C.blanco, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp))
