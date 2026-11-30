@@ -238,6 +238,36 @@ class Biblioteca(private val ctx: Context) : SQLiteOpenHelper(ctx, "vortex-playe
         return cuenta.values.sortedByDescending { it.second }.take(n).map { it.first }
     }
 
+    // --- 6 y 7: lo que alimenta «Tu 2026» y «Tu biblioteca» --------------------------------------------
+
+    /** Cada escucha de verdad entre `desde` y `hasta` (ms), para [Wrapped]. */
+    fun escuchasDe(desde: Long, hasta: Long): List<Escucha> =
+        readableDatabase.rawQuery("SELECT cuando, uri, titulo, artista, portada, ms FROM escuchas WHERE cuando >= ? AND cuando < ? ORDER BY cuando",
+            arrayOf(desde.toString(), hasta.toString())).use { c ->
+            buildList { while (c.moveToNext()) add(Escucha(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "",
+                c.getString(4) ?: "", c.getLong(5))) }
+        }
+
+    /** uri → cuántas veces la escuchaste (para ordenar por «Más escuchadas»). */
+    fun escuchasPorUri(): Map<String, Int> =
+        readableDatabase.rawQuery("SELECT uri, COUNT(*) FROM escuchas GROUP BY uri", null).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0) ?: "", c.getInt(1)) }
+        }
+
+    /** id de playlist → cuándo se creó o cambió por última vez (ms). */
+    fun fechasPlaylists(): Map<Long, Long> =
+        readableDatabase.rawQuery("SELECT id, COALESCE(modificada, 0) FROM playlists", null).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getLong(0), c.getLong(1)) }
+        }
+
+    /** id de playlist → las uris que lleva, en orden. */
+    fun contenidoPlaylists(): Map<Long, List<String>> =
+        readableDatabase.rawQuery("SELECT playlist, uri FROM en_playlist ORDER BY playlist, pos", null).use { c ->
+            val m = linkedMapOf<Long, MutableList<String>>()
+            while (c.moveToNext()) m.getOrPut(c.getLong(0)) { mutableListOf() } += (c.getString(1) ?: "")
+            m
+        }
+
     // --- playlists -----------------------------------------------------------------------------------
 
     /** «Tus me gusta» siempre primero (1.3), luego por nombre. */
@@ -396,5 +426,133 @@ class Biblioteca(private val ctx: Context) : SQLiteOpenHelper(ctx, "vortex-playe
         /** 1.3: el id fijo de «Tus me gusta» en la nube: el mismo en la PC y en el teléfono (si no, saldrían dos). */
         const val ME_GUSTA = "me-gusta"
         const val NOMBRE_ME_GUSTA = "Tus me gusta"
+    }
+}
+
+/** Una escucha de verdad (30 s o la mitad de la canción), como la anota `Biblioteca.anotarEscucha`. */
+data class Escucha(val cuando: Long, val uri: String, val titulo: String, val artista: String, val portada: String, val ms: Long)
+
+/**
+ * 3 y 7: tu biblioteca como en Spotify. Agrupa la música del teléfono por artista (el principal, sin «feat.») y
+ * por álbum, la junta con las playlists y la filtra, busca y ordena. Todo es lógica pura sobre listas: la
+ * interfaz le pasa `pistas()`, `playlists()` y lo que lee `Biblioteca` (`escuchasPorUri`, `fechasPlaylists`,
+ * `contenidoPlaylists`) y [Recientes].
+ */
+object Coleccion {
+    enum class Tipo { PLAYLIST, ARTISTA, ALBUM, CANCION }
+    enum class Orden { RECIENTES, AGREGADAS, AZ, MAS_ESCUCHADAS }
+    /** Los chips. Sin filtro (null) salen playlists, artistas y álbumes; «Bajadas» son las canciones bajadas de YouTube. */
+    enum class Filtro { PLAYLISTS, ARTISTAS, ALBUMES, BAJADAS }
+
+    /**
+     * Una fila o tarjeta de la biblioteca. `id`: el de la playlist (como texto), el nombre del artista en minúsculas,
+     * «artista|álbum» en minúsculas, o la uri de la canción. `uris`: lo que toca al darle ▶.
+     */
+    data class Elemento(
+        val tipo: Tipo, val id: String, val nombre: String, val subtitulo: String = "", val portada: String = "",
+        val cuantas: Int = 0, val agregadaMs: Long = 0, val ultimaMs: Long = 0, val escuchas: Int = 0,
+        val uris: List<String> = emptyList(), val fijo: Boolean = false,
+    )
+
+    // Nombres que llevan «,» o «&» y no son varios artistas
+    private val ENTEROS = listOf("tyler, the creator", "earth, wind & fire", "simon & garfunkel", "hall & oates", "crosby, stills & nash",
+        "sly & the family stone", "mumford & sons", "brooks & dunn", "years & years", "florence + the machine", "bell biv devoe",
+        "kool & the gang", "echo & the bunnymen", "belle & sebastian", "angus & julia stone", "coheed and cambria")
+    private val SEPARADOR = Regex("\\s*(?:,|;|&|\\s[xX]\\s|\\s(?:feat|ft|featuring)\\b\\.?)\\s*", RegexOption.IGNORE_CASE)
+    private val PARENTESIS_FEAT = Regex("\\s*[(\\[]\\s*(?:feat|ft|featuring|with)\\b.*?[)\\]]", RegexOption.IGNORE_CASE)
+
+    /** «Bad Bunny feat. Jhay Cortez» / «A & B» / «A, B» / «A ft. B» → «Bad Bunny», «A». Sin artista → "". */
+    fun artistaPrincipal(artista: String): String {
+        val limpio = PARENTESIS_FEAT.replace(Letras.artistaLimpio(artista), "").trim()
+        if (limpio.isEmpty() || limpio.equals("<unknown>", true)) return ""
+        if (ENTEROS.any { limpio.lowercase().startsWith(it) }) return ENTEROS.first { limpio.lowercase().startsWith(it) }
+            .let { limpio.substring(0, it.length) }
+        return SEPARADOR.split(limpio, limit = 2).first().trim()
+    }
+
+    /** Minúsculas y sin acentos, para buscar y ordenar («Ángeles» ≈ «angeles»). */
+    fun normal(s: String): String = java.text.Normalizer.normalize(s.trim().lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "")
+
+    private fun portadaDe(pistas: List<Pista>) = pistas.firstOrNull { it.portada.startsWith("http") }?.portada
+        ?: pistas.firstOrNull { it.portada.isNotEmpty() }?.portada.orEmpty()
+
+    /** Tus artistas: uno por artista principal, con todas sus canciones. */
+    fun artistas(pistas: List<Pista>, escuchas: Map<String, Int> = emptyMap()): List<Elemento> =
+        pistas.groupBy { normal(artistaPrincipal(it.artista)) }.filterKeys { it.isNotEmpty() }.map { (clave, ps) ->
+            Elemento(Tipo.ARTISTA, clave, nombre = artistaPrincipal(ps.first().artista), subtitulo = "Artista",
+                portada = portadaDe(ps), cuantas = ps.size, agregadaMs = ps.maxOf { it.agregadaMs },
+                escuchas = ps.sumOf { escuchas[it.uri] ?: 0 }, uris = ps.map { it.uri })
+        }
+
+    /** Tus álbumes: título + artista principal (los de un mismo álbum con otro artista de invitado se juntan). */
+    fun albumes(pistas: List<Pista>, escuchas: Map<String, Int> = emptyMap()): List<Elemento> =
+        pistas.filter { it.album.isNotBlank() }.groupBy { normal(it.album) + "|" + normal(artistaPrincipal(it.artista)) }.map { (clave, ps) ->
+            Elemento(Tipo.ALBUM, clave, nombre = ps.first().album.trim(), subtitulo = artistaPrincipal(ps.first().artista).ifEmpty { "Álbum" },
+                portada = portadaDe(ps), cuantas = ps.size, agregadaMs = ps.maxOf { it.agregadaMs },
+                escuchas = ps.sumOf { escuchas[it.uri] ?: 0 }, uris = ps.map { it.uri })
+        }
+
+    /** Las canciones bajadas de YouTube (las que tienen `videoId`): el filtro «Bajadas». */
+    fun bajadas(pistas: List<Pista>, escuchas: Map<String, Int> = emptyMap()): List<Elemento> =
+        pistas.filter { it.videoId.isNotEmpty() }.map {
+            Elemento(Tipo.CANCION, it.uri, it.titulo, it.artista, it.portada, 1, it.agregadaMs, 0, escuchas[it.uri] ?: 0, listOf(it.uri))
+        }
+
+    /** Tus playlists. `fechas`: de `fechasPlaylists()`, `contenido`: de `contenidoPlaylists()`, `escuchas`: de `escuchasPorUri()`. */
+    fun playlists(playlists: List<Playlist>, pistas: List<Pista>, fechas: Map<Long, Long> = emptyMap(),
+                  contenido: Map<Long, List<String>> = emptyMap(), escuchas: Map<String, Int> = emptyMap()): List<Elemento> {
+        val porUri = pistas.associateBy { it.uri }
+        return playlists.map { p ->
+            val uris = contenido[p.id].orEmpty()
+            Elemento(Tipo.PLAYLIST, p.id.toString(), p.nombre, subtitulo = "Playlist", portada = uris.firstNotNullOfOrNull { porUri[it]?.let { x -> portadaDe(listOf(x)) } }.orEmpty(),
+                cuantas = p.cuantas, agregadaMs = fechas[p.id] ?: p.id, escuchas = uris.sumOf { escuchas[it] ?: 0 }, uris = uris, fijo = p.meGusta)
+        }
+    }
+
+    /** Todo junto, con `ultimaMs` = lo último tocado ([Recientes]) o, si no, cuándo llegó. */
+    fun armar(pistas: List<Pista>, playlists: List<Playlist>, escuchas: Map<String, Int> = emptyMap(),
+              fechas: Map<Long, Long> = emptyMap(), contenido: Map<Long, List<String>> = emptyMap(),
+              recientes: List<Recientes.Reciente> = emptyList()): List<Elemento> =
+        (playlists(playlists, pistas, fechas, contenido, escuchas) + artistas(pistas, escuchas) + albumes(pistas, escuchas) + bajadas(pistas, escuchas))
+            .map { e ->
+                val tipo = when (e.tipo) { Tipo.PLAYLIST -> "playlist"; Tipo.ARTISTA -> "artista"; Tipo.ALBUM -> "album"; Tipo.CANCION -> "cancion" }
+                val toco = recientes.filter { it.tipo == tipo && (it.id == e.id || normal(it.nombre) == normal(e.nombre)) }.maxOfOrNull { it.cuando } ?: 0
+                e.copy(ultimaMs = maxOf(toco, e.agregadaMs))
+            }
+
+    /** Los chips y la lupa. Sin filtro: playlists, artistas y álbumes (las canciones solo salen con «Bajadas»). */
+    fun filtrar(items: List<Elemento>, filtro: Filtro? = null, buscar: String = ""): List<Elemento> {
+        val q = normal(buscar)
+        return items.filter { e ->
+            when (filtro) {
+                null -> e.tipo != Tipo.CANCION
+                Filtro.PLAYLISTS -> e.tipo == Tipo.PLAYLIST
+                Filtro.ARTISTAS -> e.tipo == Tipo.ARTISTA
+                Filtro.ALBUMES -> e.tipo == Tipo.ALBUM
+                Filtro.BAJADAS -> e.tipo == Tipo.CANCION
+            } && (q.isEmpty() || q in normal(e.nombre) || q in normal(e.subtitulo))
+        }
+    }
+
+    /** «Tus me gusta» (`fijo`) siempre primero; luego, el orden elegido. */
+    fun ordenar(items: List<Elemento>, orden: Orden): List<Elemento> {
+        val porNombre = compareBy<Elemento> { normal(it.nombre) }
+        val criterio = when (orden) {
+            Orden.RECIENTES -> compareByDescending<Elemento> { it.ultimaMs }.then(porNombre)
+            Orden.AGREGADAS -> compareByDescending<Elemento> { it.agregadaMs }.then(porNombre)
+            Orden.AZ -> porNombre
+            Orden.MAS_ESCUCHADAS -> compareByDescending<Elemento> { it.escuchas }.then(porNombre)
+        }
+        return items.sortedWith(compareByDescending<Elemento> { it.fijo }.then(criterio))
+    }
+
+    /** Las canciones de tu biblioteca de ese artista (id = nombre en minúsculas, de [Elemento.id]) o álbum. */
+    fun pistasDe(e: Elemento, pistas: List<Pista>): List<Pista> {
+        val uris = e.uris.toSet()
+        return when (e.tipo) {
+            Tipo.PLAYLIST -> e.uris.mapNotNull { u -> pistas.firstOrNull { it.uri == u } }   // en el orden de la playlist
+            else -> pistas.filter { it.uri in uris }
+        }
     }
 }
