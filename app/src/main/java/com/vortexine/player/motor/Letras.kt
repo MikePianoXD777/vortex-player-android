@@ -138,11 +138,15 @@ object Letras {
         return null
     }
 
-    private fun archivo(dir: File, titulo: String, artista: String, segundos: Int): File {
-        val h = MessageDigest.getInstance("SHA-1").digest("$titulo|$artista|$segundos".toByteArray())
+    private fun archivo(dir: File, titulo: String, artista: String, segundos: Int): File = File(dir, nombreBase(titulo, artista, segundos) + ".json")
+
+    private fun nombreBase(titulo: String, artista: String, segundos: Int) =
+        MessageDigest.getInstance("SHA-1").digest("$titulo|$artista|$segundos".toByteArray())
             .joinToString("") { "%02x".format(it) }.take(20)
-        return File(dir, "$h.json")
-    }
+
+    /** 5: la traducción de esa letra, junto a la letra (`<hash>.trad.json`). */
+    fun archivoTraduccion(dir: File, titulo: String, artista: String, segundos: Int): File =
+        File(dir, nombreBase(titulo, artista, segundos) + ".trad.json")
 
     /** Si ya se buscó (la haya o no): para guardar las letras de toda tu música sin repetir (1.3). */
     fun guardada(dir: File, titulo: String, artista: String, segundos: Int) = archivo(dir, titulo, artista, segundos).exists()

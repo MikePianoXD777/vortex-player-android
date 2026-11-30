@@ -310,6 +310,125 @@ object YtMusic {
         return null
     }
 
+    // --- 3: páginas de artista y de álbum ---------------------------------------------------------------
+
+    /** La página de un artista: su foto, lo más popular y sus álbumes y sencillos (los más nuevos primero). */
+    data class PaginaArtista(
+        val id: String, val nombre: String, val foto: String, val descripcion: String, val oyentes: String,
+        val populares: List<Cancion>, val albumes: List<Lanzamiento>, val sencillos: List<Lanzamiento>,
+    )
+
+    /** La página de un álbum, single o EP. */
+    data class PaginaAlbum(
+        val id: String, val titulo: String, val artista: String, val artistaId: String, val tipo: String,
+        val anio: Int, val portada: String, val canciones: List<Cancion>,
+    )
+
+    /** Una foto a `lado` px (YouTube las sirve con el tamaño en la URL: «=w226-h226-…»). */
+    private fun fotoA(fotos: JSONArray?, lado: Int): String {
+        if (fotos == null || fotos.length() == 0) return ""
+        return fotos.getJSONObject(fotos.length() - 1).optString("url").replace(Regex("=w\\d+-h\\d+"), "=w$lado-h$lado")
+    }
+
+    private fun anioDe(texto: String) = Regex("\\b(19|20)\\d\\d\\b").find(texto)?.value?.toInt() ?: 0
+
+    /** Las canciones de una lista de filas («musicResponsiveListItemRenderer») de artista o de álbum. */
+    private fun filasDeCanciones(filas: List<JSONObject>, artistaDefecto: String, albumDefecto: String, portadaDefecto: String): List<Cancion> =
+        filas.mapNotNull { f ->
+            val vid = f.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+            val cols = f.optJSONArray("flexColumns") ?: return@mapNotNull null
+            val col = (0 until cols.length()).map {
+                runs(cols.getJSONObject(it).optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text"))
+            }
+            if (vid.isEmpty() || col.isEmpty() || col[0].isEmpty()) return@mapNotNull null
+            val fijas = f.optJSONArray("fixedColumns")
+            val dur = fijas?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")
+                ?.optJSONObject("text")?.let { segundos(runs(it)) } ?: 0
+            val foto = f.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            val artista = col.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: artistaDefecto
+            val album = col.getOrNull(3)?.takeIf { it.isNotEmpty() } ?: albumDefecto
+            Cancion(vid, col[0], artista, album, dur, fotoA(foto, 226).ifEmpty { portadaDefecto })
+        }
+
+    private fun tituloDeEstante(estante: JSONObject): String =
+        runs(estante.optJSONObject("header")?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")?.optJSONObject("title"))
+
+    /** Lo que trae `browse` de un artista («UC…»). `idArtista` y `nombreSiFalta` por si la respuesta no los trae. */
+    fun leerArtista(respuesta: String, idArtista: String, nombreSiFalta: String = ""): PaginaArtista {
+        val raiz = JSONObject(respuesta)
+        val h = raiz.optJSONObject("header")?.let {
+            it.optJSONObject("musicImmersiveHeaderRenderer") ?: it.optJSONObject("musicVisualHeaderRenderer")
+        }
+        val nombre = runs(h?.optJSONObject("title")).ifEmpty { nombreSiFalta }
+        val foto = fotoA(h?.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails"), 800)
+        val descripcion = runs(h?.optJSONObject("description"))
+        val oyentes = runs(h?.optJSONObject("monthlyListenerCount")).replace(' ', ' ')
+        // «Canciones más escuchadas»: la primera lista de canciones de la página
+        val filas = todos(raiz, "musicShelfRenderer").firstOrNull()?.optJSONArray("contents")
+            ?.let { c -> (0 until c.length()).mapNotNull { c.getJSONObject(it).optJSONObject("musicResponsiveListItemRenderer") } }.orEmpty()
+        val populares = filasDeCanciones(filas, nombre, "", "")
+        val albumes = mutableListOf<Lanzamiento>()
+        val sencillos = mutableListOf<Lanzamiento>()
+        for (estante in todos(raiz, "musicCarouselShelfRenderer")) {
+            val titulo = tituloDeEstante(estante)
+            val destino = when {
+                Regex("single|sencillo|\\bEP", RegexOption.IGNORE_CASE).containsMatchIn(titulo) -> sencillos
+                Regex("[aá]lbum", RegexOption.IGNORE_CASE).containsMatchIn(titulo) -> albumes
+                else -> continue
+            }
+            // Un estante de «Álbumes» solo trae álbumes; el de «Singles y EPs», singles y EPs (el tipo sale de su subtítulo)
+            val cont = estante.optJSONArray("contents") ?: continue
+            for (k in 0 until cont.length()) {
+                val it = cont.getJSONObject(k).optJSONObject("musicTwoRowItemRenderer") ?: continue
+                val id = it.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+                if (!id.startsWith("MPREb")) continue
+                val sub = runs(it.optJSONObject("subtitle"))
+                val tipo = when {
+                    destino === albumes -> "Álbum"
+                    "EP" in sub -> "EP"
+                    else -> "Single"
+                }
+                val fotos = it.optJSONObject("thumbnailRenderer")?.optJSONObject("musicThumbnailRenderer")
+                    ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                destino += Lanzamiento(id, runs(it.optJSONObject("title")), nombre, tipo, anioDe(sub), portadaGrande(fotos))
+            }
+        }
+        return PaginaArtista(idArtista, nombre, foto, descripcion, oyentes, populares,
+            albumes.sortedByDescending { it.anio }, sencillos.sortedByDescending { it.anio })
+    }
+
+    /** Lo que trae `browse` de un álbum («MPREb_…»). */
+    fun leerAlbum(respuesta: String, idAlbum: String): PaginaAlbum {
+        val raiz = JSONObject(respuesta)
+        val cab = todos(raiz, "musicResponsiveHeaderRenderer").firstOrNull() ?: todos(raiz, "musicDetailHeaderRenderer").firstOrNull()
+        val titulo = runs(cab?.optJSONObject("title"))
+        val sub = runs(cab?.optJSONObject("subtitle"))
+        val tipo = sub.split("•").firstOrNull()?.trim()?.takeIf { it.isNotEmpty() && !Regex("\\d{4}").matches(it) }
+            .let { when { it == null -> "Álbum"; "EP" in it -> "EP"; Regex("Single|Sencillo").containsMatchIn(it) -> "Single"; else -> "Álbum" } }
+        // El artista: «straplineTextOne» (con su id de canal) o, en la cabecera vieja, las «runs» del subtítulo
+        val artistaRuns = cab?.optJSONObject("straplineTextOne")?.optJSONArray("runs")
+        val artista = artistaRuns?.let { r -> (0 until r.length()).joinToString("") { r.getJSONObject(it).optString("text") } }
+            ?: sub.split("•").map { it.trim() }.getOrElse(1) { "" }
+        val artistaId = artistaRuns?.let { r -> (0 until r.length()).map { r.getJSONObject(it).optJSONObject("navigationEndpoint")
+            ?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty() }.firstOrNull { it.startsWith("UC") } }.orEmpty()
+        val portada = fotoA(cab?.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails"), 544)
+        val filas = todos(raiz, "musicResponsiveListItemRenderer")
+        val canciones = filasDeCanciones(filas, artista, titulo, portada).map {
+            // en la página del álbum, la columna del artista casi siempre viene vacía o repetida: el artista es el del álbum
+            it.copy(album = titulo, portada = portada.ifEmpty { it.portada })
+        }
+        return PaginaAlbum(idAlbum, titulo, artista, artistaId, tipo, anioDe(sub), portada, canciones)
+    }
+
+    private fun browse(id: String) = pedir("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+        JSONObject().put("context", contexto()).put("browseId", id).toString())
+
+    /** De internet (sin caché; para eso está [Catalogo]). Lanza IOException sin conexión. */
+    fun paginaArtista(id: String, nombre: String = ""): PaginaArtista = leerArtista(browse(id), id, nombre)
+    fun paginaAlbum(id: String): PaginaAlbum = leerAlbum(browse(id), id)
+
     fun busquedaDe(p: PistaSpotify) = "${p.artistas.split(",")[0].trim()} ${p.titulo}".trim()
 
     fun codificar(s: String): String = URLEncoder.encode(s, "UTF-8")

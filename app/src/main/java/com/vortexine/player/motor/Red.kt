@@ -32,6 +32,16 @@ object Red {
         }
     }
 
+    /** POST de un formulario (`application/x-www-form-urlencoded`): el traductor de las letras (5). */
+    fun pedirForm(url: String, campos: Map<String, String>): String {
+        val cuerpo = okhttp3.FormBody.Builder().also { b -> campos.forEach { (k, v) -> b.add(k, v) } }.build()
+        val req = okhttp3.Request.Builder().url(url).header("User-Agent", AGENTE).post(cuerpo).build()
+        cliente.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw java.io.IOException("El traductor contestó ${r.code}")
+            return r.body.string()
+        }
+    }
+
     fun bajarTexto(url: String): String {
         val req = okhttp3.Request.Builder().url(url).header("User-Agent", AGENTE)
             .header("Accept-Language", "es-MX,es;q=0.9").build()
