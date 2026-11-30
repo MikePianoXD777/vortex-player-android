@@ -41,9 +41,9 @@ fun saludoDeLaHora(hora: Int = java.util.Calendar.getInstance().get(java.util.Ca
 @Composable
 fun Ficha(texto: String, activa: Boolean, alTocar: () -> Unit) {
     val forma = RoundedCornerShape(50)
-    Text(texto, color = if (activa) C.blanco else Color.White.copy(alpha = 0.88f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+    Text(texto, color = if (activa) C.blanco else Color.White.copy(alpha = 0.88f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
         modifier = Modifier.then(if (activa) Modifier.clip(forma).background(C.morado) else Modifier.cristal(forma))
-            .clickable(onClick = alTocar).padding(horizontal = 14.dp, vertical = 7.dp))
+            .clickable(onClick = alTocar).padding(horizontal = 12.dp, vertical = 6.dp))
 }
 
 /** El título de cada estante («Hecho para ti»). */
