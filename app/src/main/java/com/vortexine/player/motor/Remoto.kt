@@ -373,12 +373,19 @@ class Remoto(
     // --- mandar ---------------------------------------------------------------------------------------
 
     /** Una línea JSON a la PC. false si no hay conexión o falló. */
+    private val escritor = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "remoto-escritor").also { it.isDaemon = true } }
+
     private fun enviar(o: JSONObject): Boolean {
         val sal = salida ?: return false
+        val bytes = (o.toString() + "\n").toByteArray(Charsets.UTF_8)
+        // Android no deja escribir en un socket desde el hilo principal: un hilo propio, en orden.
         return try {
-            synchronized(escritura) { sal.write((o.toString() + "\n").toByteArray(Charsets.UTF_8)); sal.flush() }
+            escritor.execute {
+                try { synchronized(escritura) { sal.write(bytes); sal.flush() } }
+                catch (_: IOException) { runCatching { socketActual?.close() } }
+            }
             true
-        } catch (_: IOException) { runCatching { socketActual?.close() }; false }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { false }
     }
 
     private fun enviarConectado(o: JSONObject) = _conectadoA.value != null && enviar(o)
