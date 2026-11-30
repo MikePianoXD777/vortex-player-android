@@ -346,4 +346,12 @@ class RemotoTest {
         assertEquals(1, Remoto.planTraido(t.copy(indice = 1), listOf(local)).second)
         assertEquals(Pair(listOf(ItemRemoto("A", "x", "v1")), 0), Remoto.paraPasar(listOf(ItemRemoto("M", "", ""), ItemRemoto("A", "x", "v1")), 0))
     }
+
+    @Test fun `conectar por IP acepta ip y ip con puerto`() {
+        assertEquals("192.168.1.20" to 47820, com.vortexine.player.interfaz.hostYPuerto("192.168.1.20"))
+        assertEquals("10.0.2.2" to 47830, com.vortexine.player.interfaz.hostYPuerto(" 10.0.2.2:47830 "))
+        // un puerto que no sirve se ignora y queda el de siempre
+        assertEquals("pc.local:abc" to 47820, com.vortexine.player.interfaz.hostYPuerto("pc.local:abc"))
+        assertEquals("1.2.3.4:99999" to 47820, com.vortexine.player.interfaz.hostYPuerto("1.2.3.4:99999"))
+    }
 }

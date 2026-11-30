@@ -51,6 +51,14 @@ const val PERMISO_RED_LOCAL = "android.permission.ACCESS_LOCAL_NETWORK"
 fun puedeRedLocal(ctx: android.content.Context): Boolean =
     Build.VERSION.SDK_INT < 37 || ContextCompat.checkSelfPermission(ctx, PERMISO_RED_LOCAL) == PackageManager.PERMISSION_GRANTED
 
+/** «ip» o «ip:puerto» (si no trae puerto, el de siempre, 47820): (host, puerto). */
+fun hostYPuerto(texto: String): Pair<String, Int> {
+    val t = texto.trim()
+    val i = t.lastIndexOf(':')
+    val puerto = if (i > 0) t.substring(i + 1).toIntOrNull()?.takeIf { it in 1..65535 } else null
+    return if (puerto != null) t.substring(0, i) to puerto else t to Remoto.PUERTO_TCP
+}
+
 /** El botón de aleatorio de tres estados: apagado, aleatorio y aleatorio inteligente (con chispa). */
 @Composable
 fun IconoAleatorio(modo: ModoAleatorio, tam: androidx.compose.ui.unit.Dp = 24.dp) {
@@ -176,7 +184,7 @@ fun HojaConectar(vm: VistaModelo, cerrar: () -> Unit) {
                 if (verIp) Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(ip, { ip = it.trim() }, singleLine = true, modifier = Modifier.weight(1f), placeholder = { Text("192.168.1.20") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                    Button({ remoto.conectar(PcEncontrada("ip:$ip", "PC ($ip)", ip, Remoto.PUERTO_TCP), reenlazar = false) }, enabled = ip.isNotEmpty(),
+                    Button({ val (host, puerto) = hostYPuerto(ip); remoto.conectar(PcEncontrada("ip:$ip", "PC ($ip)", host, puerto), reenlazar = false) }, enabled = ip.isNotEmpty(),
                         modifier = Modifier.padding(start = 8.dp), colors = ButtonDefaults.buttonColors(containerColor = C.morado, contentColor = C.blanco)) { Text("Conectar") }
                 }
             }
