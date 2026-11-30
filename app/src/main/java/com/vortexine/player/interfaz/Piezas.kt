@@ -58,8 +58,8 @@ fun tiempo(ms: Long): String {
 @Composable
 fun Titulo(texto: String, sub: String = "") {
     Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp)) {
-        Text(texto, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = C.texto)
-        if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = C.tenue)
+        Text(texto, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = C.blanco, letterSpacing = (-0.5).sp)
+        if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = Color.White.copy(alpha = 0.6f))
     }
 }
 

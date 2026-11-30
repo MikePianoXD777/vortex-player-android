@@ -32,10 +32,10 @@ import com.vortexine.player.reproductor.Ecualizador
 // --- Biblioteca ---------------------------------------------------------------------------------------
 
 @Composable
-fun FilaPista(p: Pista, sonando: Boolean, alTocar: () -> Unit, gusta: Boolean = false, menu: @Composable ColumnScope.(cerrar: () -> Unit) -> Unit) {
+fun FilaPista(p: Pista, sonando: Boolean, alTocar: () -> Unit, gusta: Boolean = false, modifier: Modifier = Modifier, menu: @Composable ColumnScope.(cerrar: () -> Unit) -> Unit) {
     var abierto by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = alTocar).padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().clickable(onClick = alTocar).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Portada(p.portada, 48.dp)
@@ -70,115 +70,6 @@ fun ColumnScope.OpcionesCancion(vm: VistaModelo, p: Pista, gusta: Boolean, cerra
         leadingIcon = { Icon(Icons.Rounded.Radio, null) })
     DropdownMenuItem({ Text("Compartir") }, { cerrar(); vm.compartir(p) },
         leadingIcon = { Icon(Icons.Rounded.Share, null) })
-}
-
-@Composable
-fun PantallaBiblioteca(vm: VistaModelo, verResumen: () -> Unit = {}) {
-    val pistas by vm.pistas.collectAsStateWithLifecycle()
-    val cargando by vm.cargando.collectAsStateWithLifecycle()
-    val playlists by vm.playlists.collectAsStateWithLifecycle()
-    val sonando by vm.sonando.collectAsStateWithLifecycle()
-    val meGusta by vm.meGusta.collectAsStateWithLifecycle()
-    var filtro by rememberSaveable { mutableStateOf("") }
-    var paraPlaylist by remember { mutableStateOf<Pista?>(null) }
-    var paraBorrar by remember { mutableStateOf<Pista?>(null) }
-    val vistas = remember(pistas, filtro) {
-        val f = filtro.trim().lowercase()
-        if (f.isEmpty()) pistas else pistas.filter { f in it.titulo.lowercase() || f in it.artista.lowercase() || f in it.album.lowercase() }
-    }
-    val hires = remember(pistas) { pistas.count { it.nivel == "hires" } }
-
-    Column {
-        Titulo("Tu música", if (cargando) "Leyendo tu música…" else cuantas(pistas.size) + if (hires > 0) " · $hires Hi-Res" else "")
-        AvisoNube(vm)
-        AvisoResumen(vm, verResumen)
-        TarjetaMezcla(vm)
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(filtro, { filtro = it }, Modifier.weight(1f), singleLine = true,
-                placeholder = { Text("Buscar en tu música") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                shape = RoundedCornerShape(24.dp))
-            Spacer(Modifier.width(8.dp))
-            FilledTonalIconButton({ if (vistas.isNotEmpty()) vm.tocar(vistas, (vistas.indices).random(), aleatorio = true, de = "Tu música") }) {
-                Icon(Icons.Rounded.Shuffle, "Aleatorio")
-            }
-        }
-        if (!cargando && pistas.isEmpty()) Vacio(Icons.Rounded.LibraryMusic, "Todavía no hay música",
-            "Busca canciones en «Buscar» o copia tus FLAC a la carpeta Música.")
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(vistas, key = { it.uri }) { p ->
-                Box(Modifier.animateItem()) { FilaPista(p, p.uri == sonando.uri, { vm.tocar(vistas, vistas.indexOf(p), de = "Tu música") }, p.uri in meGusta) { cerrar ->
-                    OpcionesCancion(vm, p, p.uri in meGusta, cerrar)
-                    DropdownMenuItem({ Text("Agregar a una playlist") }, { cerrar(); paraPlaylist = p },
-                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null) })
-                    if (p.videoId.isNotEmpty()) DropdownMenuItem({ Text("Borrar del teléfono") }, { cerrar(); paraBorrar = p },
-                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = C.peligro) })
-                } }
-            }
-        }
-    }
-    paraPlaylist?.let { p ->
-        ElegirPlaylist(playlists, { id, nueva -> vm.agregarA(id ?: vm.nuevaPlaylist(nueva!!), p); paraPlaylist = null }) { paraPlaylist = null }
-    }
-    paraBorrar?.let { p ->
-        AlertDialog({ paraBorrar = null }, containerColor = C.tarjeta, title = { Text("¿Borrar «${p.titulo}»?") },
-            text = { Text("Se quita del teléfono y de tus playlists.") },
-            confirmButton = { TextButton({ vm.borrar(p); paraBorrar = null }) { Text("Borrar", color = C.peligro) } },
-            dismissButton = { TextButton({ paraBorrar = null }) { Text("Cancelar") } })
-    }
-}
-
-/** 1.5: «Tu mezcla del día»: lo que más escuchas revuelto con parecidas que no tienes. */
-@Composable
-private fun TarjetaMezcla(vm: VistaModelo) {
-    val m by vm.mezcla.collectAsStateWithLifecycle()
-    val pistas by vm.pistas.collectAsStateWithLifecycle()
-    val portadas = remember(m, pistas) { com.vortexine.player.reproductor.Mezcla.portadas(m, pistas) }
-    val cuantas = remember(m, pistas) { com.vortexine.player.reproductor.Mezcla.items(m, pistas).size }
-    if (cuantas == 0) return
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(8.dp)).background(C.tarjeta)
-        .clickable { vm.tocarMezcla() }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(56.dp).clip(RoundedCornerShape(4.dp))) {
-            if (portadas.size >= 4) Column {
-                Row { Portada(portadas[0], 28.dp, 0.dp); Portada(portadas[1], 28.dp, 0.dp) }
-                Row { Portada(portadas[2], 28.dp, 0.dp); Portada(portadas[3], 28.dp, 0.dp) }
-            } else Portada(portadas.firstOrNull().orEmpty(), 56.dp, 4.dp)
-        }
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text("Tu mezcla del día", color = C.blanco, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text("$cuantas canciones · lo que más escuchas y ${m.nuevas.size} parecidas que no tienes", color = C.tenue,
-                fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Box(Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).background(C.morado), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.PlayArrow, "Tocar tu mezcla del día", tint = C.blanco)
-        }
-    }
-}
-
-/** 1.5: «Lo nuevo de tus artistas»: álbumes y singles de este año; se escuchan sin bajarlos o se bajan enteros. */
-@Composable
-private fun NovedadesArtistas(vm: VistaModelo) {
-    val lista by vm.novedades.collectAsStateWithLifecycle()
-    if (lista.isEmpty()) return
-    Text("Lo nuevo de tus artistas", color = C.blanco, fontSize = 22.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 8.dp))
-    androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(lista.size) { i ->
-            val l = lista[i]
-            Column(Modifier.width(140.dp).clickable { vm.tocarLanzamiento(l) }) {
-                Box {
-                    Portada(l.portada.replace("=w226-h226", "=w320-h320"), 140.dp, 6.dp)
-                    Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(34.dp).clip(RoundedCornerShape(17.dp))
-                        .background(C.fondo.copy(alpha = 0.7f)).clickable { vm.bajarLanzamiento(l) }, contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Download, "Bajarlo a tu biblioteca", tint = C.acento, modifier = Modifier.size(20.dp))
-                    }
-                }
-                Text(l.titulo, color = C.texto, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 6.dp))
-                Text(listOf(l.tipo, if (l.anio > 0) "${l.anio}" else "", l.artista).filter { it.isNotEmpty() }.joinToString(" · "),
-                    color = C.tenue, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
 }
 
 // --- Buscar -------------------------------------------------------------------------------------------
@@ -242,7 +133,7 @@ fun PantallaBuscar(vm: VistaModelo) {
         LazyColumn(Modifier.fillMaxSize()) {
             enlace?.let { (nombre, lista) ->
                 item {
-                    Card(Modifier.fillMaxWidth().padding(16.dp), colors = CardDefaults.cardColors(containerColor = C.tarjeta)) {
+                    Box(Modifier.fillMaxWidth().padding(16.dp).cristal(RoundedCornerShape(16.dp))) {
                         Column(Modifier.padding(16.dp)) {
                             Text(nombre, color = C.texto, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text(cuantas(lista.size), color = C.tenue, fontSize = 13.sp)
@@ -258,7 +149,6 @@ fun PantallaBuscar(vm: VistaModelo) {
             }
             items(resultados, key = { it.id }) { FilaCancion(it, vm) { c -> paraPlaylist = c } }
             if (sinBusqueda) {
-                item { Column { NovedadesArtistas(vm) } }
                 item {
                     Row(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -287,35 +177,6 @@ fun PantallaBuscar(vm: VistaModelo) {
 // --- Playlists ----------------------------------------------------------------------------------------
 
 @Composable
-fun PantallaPlaylists(vm: VistaModelo, abrir: (Long) -> Unit) {
-    val playlists by vm.playlists.collectAsStateWithLifecycle()
-    val portadas by vm.portadas.collectAsStateWithLifecycle()
-    var nueva by remember { mutableStateOf(false) }
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Titulo("Playlists", if (playlists.size == 1) "1 playlist" else "${playlists.size} playlists") }
-            FilledTonalButton({ nueva = true }, Modifier.padding(end = 16.dp)) {
-                Icon(Icons.Rounded.Add, null); Spacer(Modifier.width(4.dp)); Text("Nueva")
-            }
-        }
-        if (playlists.isEmpty()) Vacio(Icons.Rounded.QueueMusic, "Sin playlists", "Crea una y agrégale canciones desde tu música o Buscar.")
-        LazyColumn {
-            items(playlists, key = { it.id }) { p ->
-                Row(Modifier.animateItem().fillMaxWidth().clickable { abrir(p.id) }.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Mosaico(portadas[p.id].orEmpty(), 64.dp, meGusta = p.meGusta)
-                    Column(Modifier.padding(start = 14.dp)) {
-                        Text(p.nombre, color = C.texto, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("Playlist · " + cuantas(p.cuantas), color = C.tenue, fontSize = 13.sp)
-                    }
-                }
-            }
-        }
-    }
-    if (nueva) PedirTexto("Nueva playlist", "", "Crear", { vm.nuevaPlaylist(it); nueva = false }) { nueva = false }
-}
-
-@Composable
 fun PantallaPlaylist(vm: VistaModelo, id: Long, buscarFuera: (String) -> Unit = {}, volver: () -> Unit) {
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     val pistas by vm.pistas.collectAsStateWithLifecycle()
@@ -327,7 +188,8 @@ fun PantallaPlaylist(vm: VistaModelo, id: Long, buscarFuera: (String) -> Unit = 
     val bajadas by vm.bajadas.collectAsStateWithLifecycle()
     val p = playlists.firstOrNull { it.id == id } ?: run { LaunchedEffect(Unit) { volver() }; return }
     val mosaico = portadas[id].orEmpty()
-    val color = if (p.meGusta) C.morado else colorAnimado(mosaico.firstOrNull().orEmpty())
+    val vivo = LocalFondoVivo.current
+    val color = (if (p.meGusta) C.morado else colorAnimado(mosaico.firstOrNull().orEmpty())).let { if (vivo) it.copy(alpha = 0.5f) else it }
     val dentro = remember(pistas, playlists) { vm.pistasDe(id) }
     var renombrar by remember { mutableStateOf(false) }
     var borrar by remember { mutableStateOf(false) }
@@ -337,7 +199,7 @@ fun PantallaPlaylist(vm: VistaModelo, id: Long, buscarFuera: (String) -> Unit = 
     LaunchedEffect(id, dentro.isNotEmpty()) { if (dentro.isNotEmpty() && id !in recomendadas) vm.recomendar(id) }
 
     val sonandoAqui = sonando.tocando && dentro.any { it.uri == sonando.uri }
-    LazyColumn(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(color, C.fondo), endY = 1400f))) {
+    LazyColumn(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(color, if (vivo) androidx.compose.ui.graphics.Color.Transparent else C.fondo), endY = 1400f))) {
         item {
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(volver) { Icon(Icons.Rounded.ArrowBack, "Volver", tint = C.blanco) }

@@ -98,7 +98,7 @@ fun AvisoNube(vm: VistaModelo) {
                 color = C.acento, trackColor = C.borde)
         }
     } else if (!cuenta.conectada && !sinInvitar) {
-        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = C.tarjeta)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).cristal(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))) {
             Column(Modifier.padding(16.dp)) {
                 Text("¿Tienes Vortex Player en la compu?", color = C.texto, fontWeight = FontWeight.SemiBold)
                 Text("Inicia sesión con Google y aquí aparecen tus canciones y playlists; el teléfono las baja solo.",
@@ -125,7 +125,7 @@ fun AvisoResumen(vm: VistaModelo, ver: () -> Unit) {
     if (!aviso) return
     val pasada = r.second
     val top = pasada.canciones.firstOrNull()
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = C.tarjeta)) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).cristal(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))) {
         Row(Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (top != null) Portada(top.portada, 48.dp, 4.dp)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -198,7 +198,7 @@ private fun TuResumen(vm: VistaModelo) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PantallaAjustes(vm: VistaModelo) {
+fun PantallaAjustes(vm: VistaModelo, volver: () -> Unit = {}) {
     val ctx = LocalContext.current
     val cuenta by vm.cuenta.collectAsStateWithLifecycle()
     val s by vm.sincro.collectAsStateWithLifecycle()
@@ -212,7 +212,21 @@ fun PantallaAjustes(vm: VistaModelo) {
     val radio by vm.radio.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Titulo("Ajustes", "Tu resumen, tu cuenta, la reproducción y las actualizaciones")
+        IconButton(volver, Modifier.padding(start = 4.dp, top = 4.dp)) { Icon(Icons.Rounded.ArrowBack, "Volver", tint = C.blanco) }
+        Titulo("Ajustes", "Apariencia, tu resumen, tu cuenta, la reproducción y las actualizaciones")
+
+        // Rediseño B: el fondo con la portada de lo que suena (apagado = fondo liso y paneles sólidos)
+        val fondoPortada by vm.fondoPortada.collectAsStateWithLifecycle()
+        Seccion("Apariencia", Icons.Rounded.Palette) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Fondo con la portada", color = C.texto, fontWeight = FontWeight.SemiBold)
+                    Text("Toda la pantalla toma los colores de la portada de lo que suena, muy difuminada y en movimiento lento. " +
+                        "Apagado, el fondo es liso y los paneles son sólidos.", color = C.tenue, fontSize = 12.sp)
+                }
+                Switch(fondoPortada, vm::ponerFondoPortada, colors = SwitchDefaults.colors(checkedTrackColor = C.morado))
+            }
+        }
 
         TuResumen(vm)
 
@@ -324,7 +338,7 @@ fun PantallaAjustes(vm: VistaModelo) {
 
 @Composable
 private fun Seccion(titulo: String, icono: androidx.compose.ui.graphics.vector.ImageVector, contenido: @Composable ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), colors = CardDefaults.cardColors(containerColor = C.tarjeta)) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).cristal(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
                 Icon(icono, null, tint = C.lila, modifier = Modifier.size(20.dp))
