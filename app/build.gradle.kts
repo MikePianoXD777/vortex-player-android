@@ -8,7 +8,12 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.vortexine.player"
+        // -Pcopia=mobile arma la copia para Vortexine Mobile: esa ROM trae la 1.6.1 de sistema, firmada con la
+        // llave vieja que se perdió, y no deja quitarla ni instalar encima. La copia es otra app (otro paquete).
+        val copia = (project.findProperty("copia") as String?) == "mobile"
+        applicationId = if (copia) "com.vortexine.player.mobile" else "com.vortexine.player"
+        manifestPlaceholders["nombreApp"] = if (copia) "Vortex Player 2.0" else "Vortex Player"
+        buildConfigField("String", "APK_SUFIJO", if (copia) "\"-mobile.apk\"" else "\"\"")
         minSdk = 24          // Android 7.0 (lo pide el inicio de sesión de Google); casi todos los teléfonos en uso
         targetSdk = 37
         versionCode = 12

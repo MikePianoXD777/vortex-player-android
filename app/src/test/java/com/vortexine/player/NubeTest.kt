@@ -84,4 +84,17 @@ class NubeTest {
             .put("assets", org.json.JSONArray().put(JSONObject().put("browser_download_url", "https://x/VortexPlayer-1.2.0.apk"))).toString())
         assertEquals(Actualizador.Version("1.2.0", "https://x/VortexPlayer-1.2.0.apk", "Notas"), v)
     }
+
+    @Test fun laCopiaMobileBajaSuPropiaApk() {
+        val assets = org.json.JSONArray()
+            .put(JSONObject().put("browser_download_url", "https://x/VortexPlayer-1.8.0-mobile.apk"))
+            .put(JSONObject().put("browser_download_url", "https://x/VortexPlayer-1.8.0.apk"))
+        val json = JSONObject().put("tag_name", "v1.8.0").put("assets", assets).toString()
+        assertEquals("https://x/VortexPlayer-1.8.0.apk", Actualizador.leer(json, "")?.apk)
+        assertEquals("https://x/VortexPlayer-1.8.0-mobile.apk", Actualizador.leer(json, "-mobile.apk")?.apk)
+        // una Release vieja sin la de la copia: la copia no se «actualiza» a la otra app
+        val vieja = JSONObject().put("tag_name", "v1.7.0").put("assets", org.json.JSONArray()
+            .put(JSONObject().put("browser_download_url", "https://x/VortexPlayer-1.7.0.apk"))).toString()
+        assertEquals(null, Actualizador.leer(vieja, "-mobile.apk"))
+    }
 }

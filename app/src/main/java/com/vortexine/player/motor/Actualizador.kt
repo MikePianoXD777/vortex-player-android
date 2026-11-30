@@ -38,13 +38,18 @@ object Actualizador {
     }
 
     /** Lee la última publicación (formato de la API de GitHub: `tag_name`, `body`, `assets[].browser_download_url`). */
-    fun leer(json: String): Version? {
+    fun leer(json: String, sufijo: String = BuildConfig.APK_SUFIJO): Version? {
         val r = JSONObject(json)
         val assets = r.optJSONArray("assets") ?: return null
-        val apk = (0 until assets.length()).map { assets.getJSONObject(it).optString("browser_download_url") }
-            .firstOrNull { it.endsWith(".apk") } ?: return null
+        val apks = (0 until assets.length()).map { assets.getJSONObject(it).optString("browser_download_url") }
+            .filter { it.endsWith(".apk") }
+        // La copia de Vortexine Mobile baja su «…-mobile.apk»; la normal, cualquier otra.
+        val apk = (if (sufijo.isNotEmpty()) apks.firstOrNull { it.endsWith(sufijo) }
+                   else apks.firstOrNull { !it.endsWith(SUFIJO_MOBILE) }) ?: return null
         return Version(r.optString("tag_name").removePrefix("v"), apk, r.optString("body"))
     }
+
+    const val SUFIJO_MOBILE = "-mobile.apk"
 
     fun ultima(): Version? = leer(Red.bajarTexto(BuildConfig.ACTUALIZACIONES))
 
