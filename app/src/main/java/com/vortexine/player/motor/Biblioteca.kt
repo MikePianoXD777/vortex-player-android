@@ -109,16 +109,18 @@ class Biblioteca(private val ctx: Context) : SQLiteOpenHelper(ctx, "vortex-playe
                 }
                 val b = bajadas[c.getLong(0).toString()]
                 val caratula = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), c.getLong(6)).toString()
+                // Las que no bajó esta app (copiadas de la PC, o bajadas por otra copia del Player) traen el id en el
+                // nombre: «Título [id].opus»
+                val videoId = b?.get(0) ?: listOf(c.getString(8), c.getString(1)).firstNotNullOfOrNull {
+                    it?.let { n -> ID_EN_NOMBRE.find(n)?.groupValues?.get(1) } } ?: ""
                 salida += Pista(
                     uri = uri,
                     titulo = b?.get(1)?.ifEmpty { null } ?: (c.getString(1) ?: "").replace(Regex("\\s*\\[[\\w-]{11}]$"), ""),
                     artista = b?.get(2)?.ifEmpty { null } ?: (c.getString(2)?.takeUnless { it == "<unknown>" } ?: ""),
                     album = b?.get(3)?.ifEmpty { null } ?: (c.getString(3) ?: ""),
                     duracionMs = dur, bytes = bytes,
-                    portada = b?.get(4)?.ifEmpty { null } ?: caratula,
-                    // Las que no bajó este teléfono (copiadas de la PC) traen el id en el nombre: «Título [id].opus»
-                    videoId = b?.get(0) ?: listOf(c.getString(8), c.getString(1)).firstNotNullOfOrNull {
-                        it?.let { n -> ID_EN_NOMBRE.find(n)?.groupValues?.get(1) } } ?: "",
+                    portada = portadaPara(b?.get(4).orEmpty(), videoId, caratula),
+                    videoId = videoId,
                     codec = q.codec, bits = q.bits, hz = q.hz, kbps = q.kbps,
                     agregadaMs = c.getLong(7) * 1000,
                 )
@@ -423,6 +425,17 @@ class Biblioteca(private val ctx: Context) : SQLiteOpenHelper(ctx, "vortex-playe
         }
 
         val ID_EN_NOMBRE = Regex("\\[([\\w-]{11})](\\.\\w+)?$")
+
+        /**
+         * La portada de una canción de la biblioteca: la de YouTube Music si la bajó esta app; si no, la miniatura de
+         * YouTube por su id (las bajadas por otra copia del Player, p. ej. la 1.6.1 de sistema en Vortexine Mobile,
+         * no traen la carátula dentro del archivo); si tampoco hay id, la carátula que vea Android.
+         */
+        fun portadaPara(guardada: String, videoId: String, caratula: String): String = when {
+            guardada.isNotEmpty() -> guardada
+            videoId.isNotEmpty() -> "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            else -> caratula
+        }
         /** 1.3: el id fijo de «Tus me gusta» en la nube: el mismo en la PC y en el teléfono (si no, saldrían dos). */
         const val ME_GUSTA = "me-gusta"
         const val NOMBRE_ME_GUSTA = "Tus me gusta"

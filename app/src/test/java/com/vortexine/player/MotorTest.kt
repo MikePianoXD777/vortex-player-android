@@ -163,4 +163,13 @@ class CrossfadeTest {
         assertEquals(listOf("b", "c"), Biblioteca.paraAgregar(todas, emptySet(), " ADO ").map { it.first.uri })
         assertEquals(1, Biblioteca.paraAgregar(todas, emptySet(), "", limite = 1).size)
     }
+
+    @Test fun portadaDeLasCancionesQueBajoOtraCopia() {
+        val caratula = "content://media/external/audio/albumart/7"
+        assertEquals("https://lh3.googleusercontent.com/x=w226-h226",
+            Biblioteca.portadaPara("https://lh3.googleusercontent.com/x=w226-h226", "dQw4w9WgXcQ", caratula))
+        // Bajada por la 1.6.1 de sistema: la 2.0 no tiene su base, pero el id viene en el nombre del archivo
+        assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", Biblioteca.portadaPara("", "dQw4w9WgXcQ", caratula))
+        assertEquals(caratula, Biblioteca.portadaPara("", "", caratula))
+    }
 }
